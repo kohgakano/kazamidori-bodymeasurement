@@ -156,8 +156,10 @@ function myUrl_(uid) { return pageUrl_(uid, "me"); }
 // 本人・保護者用は、全員に出る標準のメニュー。スタッフ・管理者用は、ADMIN_USER_IDS / STAFF_USER_IDS の人だけに出る。
 // 画像は GitHub Pages の docs フォルダ（richmenu-user.png / richmenu-staff.png）から読み込みます。
 const RICH_ = {
-  user: { name: "zenshin-user", file: "richmenu-user.png", prop: "RICH_USER_ID", texts: ["結果", "入力", "マイページ"] },
-  staff: { name: "zenshin-staff", file: "richmenu-staff.png", prop: "RICH_STAFF_ID", texts: ["フォーム", "開始", "名簿", "管理"] },
+  user: { name: "zenshin-user", file: "richmenu-user.png", prop: "RICH_USER_ID", texts: ["結果", "入力", "マイページ"],
+    open: { "入力": "form.html?mode=self", "マイページ": "me.html" } },
+  staff: { name: "zenshin-staff", file: "richmenu-staff.png", prop: "RICH_STAFF_ID", texts: ["フォーム", "開始", "名簿", "管理"],
+    open: { "フォーム": "form.html" } },
 };
 function lineApi_(method, url, body) {
   const opt = { method: method, muteHttpExceptions: true, headers: { Authorization: "Bearer " + props_().getProperty("LINE_CHANNEL_ACCESS_TOKEN") } };
@@ -167,10 +169,12 @@ function lineApi_(method, url, body) {
   return text ? JSON.parse(text) : {};
 }
 function createRichMenu_(def) {
-  const n = def.texts.length, w = Math.floor(2500 / n);
+  const n = def.texts.length, w = Math.floor(2500 / n), p = props_(), lid = p.getProperty("LIFF_ID");
+  const direct = p.getProperty("USE_LIFF") === "1" && lid;   // LIFFが使えるときは、ボタンから画面を直接開く
   const areas = def.texts.map((t, i) => ({
     bounds: { x: i * w, y: 0, width: i === n - 1 ? 2500 - w * i : w, height: 843 },
-    action: { type: "message", label: t, text: t } }));
+    action: direct && def.open[t] ? { type: "uri", label: t, uri: "https://liff.line.me/" + lid + "/" + def.open[t] }
+                                  : { type: "message", label: t, text: t } }));
   const id = lineApi_("post", "https://api.line.me/v2/bot/richmenu", {
     size: { width: 2500, height: 843 }, selected: true, name: def.name, chatBarText: "メニュー", areas: areas }).richMenuId;
   const img = UrlFetchApp.fetch(pagesBase_() + def.file, { muteHttpExceptions: true });
