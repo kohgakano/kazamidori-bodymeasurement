@@ -43,7 +43,7 @@
 
 ## リッチメニュー（トーク画面の下のボタン）
 - **本人・保護者用**（全員に出る標準）: 結果／入力／マイページ
-- **スタッフ・管理者用**（`ADMIN_USER_IDS`・`STAFF_USER_IDS` の人だけ）: フォーム／開始／名簿／管理
+- **スタッフ・管理者用**（`ADMIN_USER_IDS`・`STAFF_USER_IDS` の人だけ）: フォーム／名簿／管理
 - 設定のしかた
   1. `docs/richmenu-user.png` と `docs/richmenu-staff.png` が、GitHub Pagesに公開されていること
   2. Apps Script の上のプルダウンで **`setupRichMenus`** を選んで「実行」（初回は、権限の承認が出ます）

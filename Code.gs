@@ -158,7 +158,7 @@ function myUrl_(uid) { return pageUrl_(uid, "me"); }
 const RICH_ = {
   user: { name: "zenshin-user", file: "richmenu-user.png", prop: "RICH_USER_ID", texts: ["結果", "入力", "マイページ"],
     open: { "入力": "form.html?mode=self", "マイページ": "me.html" } },
-  staff: { name: "zenshin-staff", file: "richmenu-staff.png", prop: "RICH_STAFF_ID", texts: ["フォーム", "開始", "名簿", "管理"],
+  staff: { name: "zenshin-staff", file: "richmenu-staff.png", prop: "RICH_STAFF_ID", texts: ["フォーム", "名簿", "管理"],
     open: { "フォーム": "form.html" } },
 };
 function lineApi_(method, url, body) {
