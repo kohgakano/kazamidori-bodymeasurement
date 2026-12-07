@@ -151,6 +151,64 @@ function formUrl_(uid) {
 }
 function myUrl_(uid) { return pageUrl_(uid, "me"); }
 
+
+/* ---------- リッチメニュー（トーク画面の下のボタン） ---------- */
+// 本人・保護者用は、全員に出る標準のメニュー。スタッフ・管理者用は、ADMIN_USER_IDS / STAFF_USER_IDS の人だけに出る。
+// 画像は GitHub Pages の docs フォルダ（richmenu-user.png / richmenu-staff.png）から読み込みます。
+const RICH_ = {
+  user: { name: "zenshin-user", file: "richmenu-user.png", prop: "RICH_USER_ID", texts: ["結果", "入力", "マイページ"] },
+  staff: { name: "zenshin-staff", file: "richmenu-staff.png", prop: "RICH_STAFF_ID", texts: ["フォーム", "開始", "名簿", "管理"] },
+};
+function lineApi_(method, url, body) {
+  const opt = { method: method, muteHttpExceptions: true, headers: { Authorization: "Bearer " + props_().getProperty("LINE_CHANNEL_ACCESS_TOKEN") } };
+  if (body) { opt.contentType = "application/json"; opt.payload = JSON.stringify(body); }
+  const r = UrlFetchApp.fetch(url, opt), code = r.getResponseCode(), text = r.getContentText();
+  if (code < 200 || code >= 300) throw new Error("LINE API " + code + " " + String(text).slice(0, 160));
+  return text ? JSON.parse(text) : {};
+}
+function createRichMenu_(def) {
+  const n = def.texts.length, w = Math.floor(2500 / n);
+  const areas = def.texts.map((t, i) => ({
+    bounds: { x: i * w, y: 0, width: i === n - 1 ? 2500 - w * i : w, height: 843 },
+    action: { type: "message", label: t, text: t } }));
+  const id = lineApi_("post", "https://api.line.me/v2/bot/richmenu", {
+    size: { width: 2500, height: 843 }, selected: true, name: def.name, chatBarText: "メニュー", areas: areas }).richMenuId;
+  const img = UrlFetchApp.fetch(pagesBase_() + def.file, { muteHttpExceptions: true });
+  if (img.getResponseCode() !== 200) throw new Error("メニューの画像が見つかりません（" + def.file + "）。docs フォルダを、GitHubにアップロードしてください。");
+  const up = UrlFetchApp.fetch("https://api-data.line.me/v2/bot/richmenu/" + id + "/content", {
+    method: "post", contentType: "image/png", payload: img.getBlob().getBytes(), muteHttpExceptions: true,
+    headers: { Authorization: "Bearer " + props_().getProperty("LINE_CHANNEL_ACCESS_TOKEN") } });
+  if (up.getResponseCode() !== 200) throw new Error("メニュー画像を登録できませんでした: " + String(up.getContentText()).slice(0, 160));
+  return id;
+}
+// 最初に1回だけ実行（画像を変えたときも、もう一度実行します）
+function setupRichMenus() {
+  lineApi_("get", "https://api.line.me/v2/bot/richmenu/list").richmenus.forEach(m => {
+    if (String(m.name).indexOf("zenshin-") === 0) lineApi_("delete", "https://api.line.me/v2/bot/richmenu/" + m.richMenuId);
+  });
+  const p = props_(), ids = {};
+  Object.keys(RICH_).forEach(k => { ids[k] = createRichMenu_(RICH_[k]); p.setProperty(RICH_[k].prop, ids[k]); });
+  lineApi_("post", "https://api.line.me/v2/bot/user/all/richmenu/" + ids.user);   // 全員に、本人・保護者用
+  p.deleteProperty("RICH_LINKED");
+  return "メニューを作りました。" + applyRichMenus();
+}
+// スタッフ・管理者の一覧を変えたときに、もう一度実行（外れた人は、本人用に戻ります）
+function applyRichMenus() {
+  const p = props_(), sid = p.getProperty(RICH_.staff.prop);
+  if (!sid) throw new Error("先に setupRichMenus を実行してください。");
+  const staff = ids_("ADMIN_USER_IDS").concat(ids_("STAFF_USER_IDS")).filter((x, i, a) => a.indexOf(x) === i);
+  const old = (p.getProperty("RICH_LINKED") || "").split(",").filter(Boolean), ok = [], ng = [];
+  old.filter(u => staff.indexOf(u) < 0).forEach(u => { try { lineApi_("delete", "https://api.line.me/v2/bot/user/" + u + "/richmenu"); } catch (e) { console.error(e); } });
+  staff.forEach(u => { try { lineApi_("post", "https://api.line.me/v2/bot/user/" + u + "/richmenu/" + sid); ok.push(u); } catch (e) { console.error(e); ng.push(u); } });
+  p.setProperty("RICH_LINKED", ok.join(","));
+  return "スタッフ用メニュー: " + ok.length + "人に設定" + (ng.length ? "（" + ng.length + "人は失敗。公式アカウントを友だち追加しているか確認してください）" : "") + "。";
+}
+function linkStaffMenu_(uid) {   // 友だち追加の直後に、スタッフならスタッフ用メニューを付ける
+  const sid = props_().getProperty(RICH_.staff.prop);
+  if (!sid || !isStaff_(uid) || ids_("ADMIN_USER_IDS").concat(ids_("STAFF_USER_IDS")).indexOf(uid) < 0) return;
+  try { lineApi_("post", "https://api.line.me/v2/bot/user/" + uid + "/richmenu/" + sid); } catch (e) { console.error(e); }
+}
+
 /* ---------- 入口（LINEのwebhook と、画面からのAPI呼び出し） ---------- */
 function doGet() { return json_({ ok: true, name: "zenshin-api" }); }
 function doPost(e) {
@@ -180,6 +238,7 @@ function webhook_(body) {
     if (!dest) console.log("destination=" + body.destination); // 実行ログで確認し、LINE_BOT_USER_ID に設定すると安全です
     if (dest && body.destination !== dest) return json_({ ok: false });
     (body.events || []).forEach(ev => {
+      if (ev.type === "follow" && ev.source && ev.source.userId) linkStaffMenu_(ev.source.userId);
       if (ev.type === "follow" && ev.source && ev.source.userId && !isStaff_(ev.source.userId) && signupOn_() && !linksOf_(ev.source.userId).length) {
         reply_(ev.replyToken, ["友だち追加ありがとうございます。\nはじめての方は、「入力」と送ると、お名前と測定結果を入力して登録できます。"], null);
       }
