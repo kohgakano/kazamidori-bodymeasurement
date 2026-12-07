@@ -38,6 +38,18 @@ function setup() {
   sheet_(REC); sheet_(SES); sheet_(DRAFT); sheet_(LINK); sheet_(INV); sheet_(REQ);
 }
 
+// すでに「見出し行がないまま」記録が溜まってしまったシートを直す（Apps Scriptで1回だけ実行）
+function repairHeader() {
+  const sh = sheet_(REC);
+  if (String(sh.getRange(1, 1).getValue()) === "ID") return "見出し行はあります。直す必要はありません。";
+  sh.insertRowBefore(1);
+  const heads = ["ID", "測定日時", "被験者", "状態"].concat(ITEMS.map(i => i[1] + (i[2] ? "(" + i[2] + ")" : "")));
+  sh.getRange(1, 1, 1, heads.length).setValues([heads])
+    .setFontWeight("bold").setBackground("#F6C90E").setHorizontalAlignment("center").setWrap(true);
+  sh.setFrozenRows(1); sh.setFrozenColumns(3);
+  return "見出し行を追加しました。";
+}
+
 /* ---------- シート ---------- */
 function ss_() {
   const id = PropertiesService.getScriptProperties().getProperty("SPREADSHEET_ID");
@@ -46,8 +58,9 @@ function ss_() {
 function sheet_(name) {
   const ss = ss_();
   let sh = ss.getSheetByName(name);
-  if (!sh) {
-    sh = ss.insertSheet(name);
+  // 新しく作ったシートと、最初からあった空のシート（名前だけ変えたもの）には、見出し行を書く
+  if (!sh || sh.getLastRow() === 0) {
+    if (!sh) sh = ss.insertSheet(name);
     if (name === REC) {
       const heads = ["ID", "測定日時", "被験者", "状態"].concat(ITEMS.map(i => i[1] + (i[2] ? "(" + i[2] + ")" : "")));
       sh.getRange(1, 1, 1, heads.length).setValues([heads])
@@ -168,13 +181,17 @@ function webhook_(body) {
     if (dest && body.destination !== dest) return json_({ ok: false });
     (body.events || []).forEach(ev => {
       if (ev.type === "follow" && ev.source && ev.source.userId && !isStaff_(ev.source.userId) && signupOn_() && !linksOf_(ev.source.userId).length) {
-        reply_(ev.replyToken, ["友だち追加ありがとうございます。\nはじめての方は、「入力」と送ると、お名前と測定結果を入力して登録できます。"], false);
+        reply_(ev.replyToken, ["友だち追加ありがとうございます。\nはじめての方は、「入力」と送ると、お名前と測定結果を入力して登録できます。"], null);
       }
       if (ev.type === "message" && ev.message.type === "text") {
         let msgs;
         try { msgs = handle_(ev.source.userId, ev.message.text); }
         catch (err) { console.error(err); msgs = [err && err.userFacing ? err.message : "エラーが発生しました。もう一度送ってください。"]; }
-        reply_(ev.replyToken, msgs, isStaff_(ev.source.userId));
+        const uid = ev.source.userId;
+        let btn = null;   // スタッフは、LINEで1項目ずつ入力している間だけ「スキップ／戻る／確認」。本人・保護者は「結果／入力／マイページ」
+        if (!isStaff_(uid)) btn = ["結果", "入力", "マイページ"];
+        else { const ss = getSession_(uid); if (ss && ss.stage === "items") btn = ["スキップ", "戻る", "確認"]; }
+        reply_(ev.replyToken, msgs, btn);
       }
     });
   } finally { lock.releaseLock(); }
@@ -182,13 +199,13 @@ function webhook_(body) {
 }
 function json_(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
 
-function reply_(token, msgs, staff) {
+function reply_(token, msgs, buttons) {
   if (!msgs || !msgs.length) return;
   const messages = msgs.map(m => typeof m === "object"
     ? { type: "flex", altText: m.alt, contents: m.flex }
     : { type: "text", text: String(m).slice(0, 4900) });
-  // スタッフにはLINE入力用のボタン、本人・保護者には結果を見る用のボタンを付ける
-  messages[messages.length - 1].quickReply = { items: (staff ? ["スキップ", "戻る", "確認"] : ["結果", "入力", "マイページ"]).map(l =>
+  // buttons: 返信の下に出すボタン（なければ出さない）
+  if (buttons && buttons.length) messages[messages.length - 1].quickReply = { items: buttons.map(l =>
     ({ type: "action", action: { type: "message", label: l, text: l } })) };
   UrlFetchApp.fetch("https://api.line.me/v2/bot/message/reply", {
     method: "post", contentType: "application/json", muteHttpExceptions: true,
@@ -465,8 +482,8 @@ function trendFor_(subj, q, forSelf) {
   const key = hits[0][0], all = allRecords_();
   const pts = all.filter(r => r.subject === subj && r.data[key] !== undefined).map(r => [r.at.slice(0, 10), r.data[key]]);
   if (!pts.length) return [subj + "さんの「" + hits[0][1] + "」はまだ入力がありません。"];
-  // 本人向けは、5人以上いるときだけ全体平均を出す（少人数だと他人の値が分かってしまうため）
-  const allv = forSelf ? latestValues_(all, key, 5) : all.map(r => r.data[key]).filter(v => v !== undefined);
+  // 本人向けには、全体の平均は出さない
+  const allv = forSelf ? [] : all.map(r => r.data[key]).filter(v => v !== undefined);
   return [trendFlex_(subj, hits[0], pts, allv)];
 }
 function trendFlex_(subj, item, pts, allv) {
@@ -664,12 +681,8 @@ function apiMy(t, who) {
   if (!subs.length) throw new Error("まだ登録されていません。測定のあとに出るQRコードを読み取るか、LINEで「本人登録 123456」の形で、担当者から受け取ったコードを送ってください。");
   const subj = who && subs.indexOf(String(who)) >= 0 ? String(who) : subs[0];
   const all = allRecords_(), mine = all.filter(r => r.subject === subj && Object.keys(r.data).length);
-  const agg = {};
-  ITEMS.forEach(it => {
-    const vals = latestValues_(all, it[0], 5); if (!vals.length) return;
-    agg[it[0]] = { n: vals.length, mean: vals.reduce((x, y) => x + y, 0) / vals.length };
-  });
-  return { subject: subj, subjects: subs, selfUrl: pageUrl_(uid, "self"), items: ITEMS, records: mine.map(r => ({ at: r.at, data: r.data })), agg: agg };
+  // 本人・保護者には、他の人の値（みんなの平均など）は一切返さない
+  return { subject: subj, subjects: subs, selfUrl: pageUrl_(uid, "self"), items: ITEMS, records: mine.map(r => ({ at: r.at, data: r.data })) };
 }
 
 

@@ -52,11 +52,11 @@ function chart(pts,avg){if(!pts.length)return"";const W=520,H=210,l=40,r=44,t=24
 function render(){const recs=D.records,ix=+$("dt").value,cur=recs[ix];let h="";
  GROUPS.forEach(([g,ks])=>{let part="";ks.forEach(k=>{if(cur.data[k]===undefined)return;
   let prev;for(let i=ix-1;i>=0;i--)if(recs[i].data[k]!==undefined){prev=recs[i].data[k];break}
-  const d=prev===undefined?null:cur.data[k]-prev,a=D.agg[k];
+  const d=prev===undefined?null:cur.data[k]-prev;
   part+=`<div class="it" tabindex="0" role="button" data-k="${k}"><span class="lb">${esc(L[k])}</span><span class="val">${fmt(cur.data[k])}<small>${U[k]||""}</small></span>`+
-   `<span class="sub">${d===null?"":`<span>前回より <span class="d">${d>0?"▲":d<0?"▼":"＝"}${fmt(Math.abs(d))}</span></span>`}${a?`<span>みんなの平均 ${fmt(a.mean)}</span>`:""}</span></div>${open===k?`<div class="chart">${chart(recs.filter(r=>r.data[k]!==undefined).map(r=>[r.at.slice(5,10),r.data[k]]),a?a.mean:null)}</div>`:""}`});
+   `<span class="sub">${d===null?"":`<span>前回より <span class="d">${d>0?"▲":d<0?"▼":"＝"}${fmt(Math.abs(d))}</span></span>`}</span></div>${open===k?`<div class="chart">${chart(recs.filter(r=>r.data[k]!==undefined).map(r=>[r.at.slice(5,10),r.data[k]]),null)}</div>`:""}`});
   if(part)h+=`<h2>${g}</h2>`+part});
- h+='<p class="note">項目を押すと、これまでの推移が出ます。「みんなの平均」は、5人以上が測定した項目だけ表示されます。</p>';
+ h+='<p class="note">項目を押すと、これまでの推移が出ます。</p>';
  h+=D.selfUrl?`<p class="note"><a class="selfgo" target="_top" href="${esc(D.selfUrl)}">自分で結果を入力する</a></p>`:"";
  $("main").innerHTML=h;
  document.querySelectorAll(".it").forEach(e=>{const go=()=>{open=open===e.dataset.k?null:e.dataset.k;render()};e.onclick=go;e.onkeydown=ev=>{if(ev.key==="Enter"||ev.key===" "){ev.preventDefault();go()}}})}
