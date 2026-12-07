@@ -253,7 +253,7 @@ function webhook_(body) {
         const uid = ev.source.userId;
         let btn = null;   // スタッフは、LINEで1項目ずつ入力している間だけ「スキップ／戻る／確認」。本人・保護者は「結果／入力／マイページ」
         if (!isStaff_(uid)) btn = ["結果", "入力", "マイページ"];
-        else { const ss = getSession_(uid); if (ss && ss.stage === "items") btn = ["スキップ", "戻る", "確認"]; }
+        else { const ss = getSession_(uid); if (ss && ss.stage === "items") btn = ["スキップ", "戻る", "確認", "中止"]; }
         reply_(ev.replyToken, msgs, btn);
       }
     });
@@ -470,6 +470,13 @@ function handle_(uid, text) {
     }
     delSession_(s); return ["中断しました。"];
   }
+  if (text === "中止" && s.stage !== "idle") {   // 入力を取りやめる（途中までの記録も消す）
+    if (s.rid && String(sheet_(REC).getRange(s.rid, 4).getValue()) === "入力中") {
+      const sh = sheet_(REC); sh.getRange(s.rid, 2, 1, sh.getLastColumn() - 1).clearContent();
+    }
+    delSession_(s);
+    return ["入力を中止しました。途中までの記録は残していません。\n「開始」でやり直せます。"];
+  }
   if (text === "続き" && s.stage === "paused") {
     s.stage = "items"; saveSession_(uid, s);
     return [s.subject + "さんの続きです。\n" + prompt_(s.idx)];
@@ -479,12 +486,12 @@ function handle_(uid, text) {
     if (text.indexOf("推移") === 0) return cmdTrend_(uid, text.slice(2));
     if (text.indexOf("前回比") === 0) return cmdDiff_(uid, text.slice(3));
     if (text === "名簿" || text === "履歴") { const n = knownSubjects_(); return [n.length ? "登録済み:\n" + n.join("\n") : "まだ記録がありません。"]; }
-    return ["「フォーム」: 全項目を一覧で入力するページ\n「開始」: LINEで1項目ずつ入力" + (s.stage === "paused" ? "\n「続き」: 中断した入力を再開" : "") +
+    return ["「フォーム」: 全項目を一覧で入力するページ\n「開始」: LINEで1項目ずつ入力" + (s.stage === "paused" ? "\n「続き」: 中断した入力を再開" : "") + (s.stage === "paused" ? "\n「中止」: 中断した入力を取りやめ" : "") +
       "\n「推移 名前 項目」: 推移グラフ（例: 推移 山田太郎 握力右）\n「前回比 名前」: 前回との比較\n「名簿」: 登録済みの名前一覧\n「管理」: 管理画面（管理者のみ）\n※名前を省略すると、直近に入力した人になります。"];
   }
   if (s.stage === "name") {
     s.subject = text; s.stage = "items"; s.idx = 0; s.rid = addRecord_(text, {}, "入力中"); saveSession_(uid, s);
-    return [text + " さんですね。\n「スキップ」「戻る」「確認」「中断」も使えます。\n\n" + prompt_(0)];
+    return [text + " さんですね。\n「スキップ」「戻る」「確認」「中断」「中止」も使えます。\n（中断＝あとで続きから、中止＝取りやめ）\n\n" + prompt_(0)];
   }
   // 項目入力中
   if (text === "戻る") { s.idx = Math.max(0, s.idx - 1); saveSession_(uid, s); return [prompt_(s.idx)]; }
