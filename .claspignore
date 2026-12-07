@@ -1,0 +1,4 @@
+# clasp（Apps Scriptへ送るファイル）は、この2つだけ
+**/**
+!Code.gs
+!appsscript.json
