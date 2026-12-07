@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>全身測定</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100vh;display:flex;flex-direction:column;justify-content:center;gap:14px;padding:24px;
+    background:#15181C;color:#F6C90E;font-family:"BIZ UDPGothic","Hiragino Sans","Noto Sans JP",sans-serif}
+  h1{margin:0 0 6px;font-size:28px;letter-spacing:.04em}
+  p{margin:0 0 10px;color:#d9d2b0;font-size:15px}
+  a{display:block;padding:20px 18px;border:2px solid #F6C90E;border-radius:6px;color:#F6C90E;text-decoration:none;font-size:20px;font-weight:700}
+  a small{display:block;margin-top:4px;font-size:13px;font-weight:400;color:#d9d2b0}
+  a:active,a:focus-visible{background:#F6C90E;color:#15181C;outline:none}
+  a:active small,a:focus-visible small{color:#15181C}
+</style>
+<script>
+// LINE（LIFF）から開いたとき、?liff.state=/form.html のように行き先が渡される。その画面へ移る
+(function () {
+  try {
+    var st = new URLSearchParams(location.search).get("liff.state");
+    if (!st) return;
+    var m = String(st).match(/^\/?((?:form|me|admin|index)\.html)((?:\?[^#]*)?)$/);
+    if (!m) return;
+    document.documentElement.style.visibility = "hidden";
+    location.replace(m[1] + m[2] + location.hash);
+  } catch (e) {}
+})();
+</script>
+</head>
+<body>
+  <h1>全身測定</h1>
+  <p>開く画面を選んでください。</p>
+  <a href="me.html">自分の結果を見る<small>測定結果と、前回との比べ</small></a>
+  <a href="form.html?mode=self">自分で入力する<small>測定した数値を入力します</small></a>
+  <a href="form.html">スタッフ入力<small>スタッフ・管理者用</small></a>
+</body>
+</html>
