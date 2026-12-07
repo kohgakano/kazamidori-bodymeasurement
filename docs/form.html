@@ -62,6 +62,7 @@ dialog h3{margin:0 0 10px;font-size:18px}
 <header><div class="top"><div class="cnt"><span id="n">0</span><small id="tot"></small></div><div id="st">読み込み中</div></div><div class="tape" id="tape"></div></header>
 <main>
 <div class="who"><label for="subject" id="wl">被験者名</label><input id="subject" list="names" placeholder="例: 山田太郎" autocomplete="off"><datalist id="names"></datalist><select id="subSel" hidden></select></div>
+<div class="who" id="affBox" hidden><label for="aff">所属</label><select id="aff"><option value="">（なし）</option></select></div>
 <div id="groups"></div>
 </main>
 <div class="bar"><div><button class="ghost" id="chk">空欄を確認</button><button class="go" id="send">送信する</button></div></div>
@@ -79,7 +80,7 @@ const GROUPS=[["身長",[["height","身長",1]]],
 ["跳躍",[["chouyaku","跳躍"],["yubitaka","指高"],["jump","ジャンプ"],["joso","助走"],["hannou","反応力",1]]],
 ["プランク",[["plank","プランク",1]]]];
 const $=id=>document.getElementById(id),U=Object.fromEntries(ITEMS.map(i=>[i[0],i[2]]));
-let state={subject:"",data:{}},timer=null,saved="",note="",done=false;
+let state={subject:"",data:{},aff:""},AFFMAP={},lastSubj="",timer=null,saved="",note="",done=false;
 let NAMES=[],SIGN=false,CREATED=false;
 function selfUi(){const s=$("subSel"),multi=NAMES.length>0,inList=NAMES.indexOf(state.subject)>=0,asNew=!multi||(!inList&&SIGN&&state.subject!==undefined&&s.dataset.new==="1");
  s.hidden=!multi;$("subject").hidden=multi&&!asNew;$("wl").textContent=multi?"入力する人":"お名前（はじめての方は、登録するお名前）";
@@ -95,13 +96,14 @@ GROUPS.forEach(([title,cells])=>{const s=document.createElement("section"),h=doc
  cells.forEach(([k,lb,w])=>{const l=document.createElement("label");l.className="cell"+(w?" w2":"");l.id="c_"+k;
   l.innerHTML=`<span class="lb">${lb}</span><span class="fld"><input id="i_${k}" type="number" inputmode="decimal" step="any" placeholder="–"><span class="u">${U[k]||""}</span></span>`;
   g.appendChild(l);$("i_"+k).addEventListener("input",e=>{const v=e.target.value;if(v==="")delete state.data[k];else state.data[k]=parseFloat(v);l.classList.remove("missing");note="";changed()})})});
+$("aff").addEventListener("change",e=>{state.aff=e.target.value;changed()});
 $("subject").addEventListener("input",e=>{state.subject=e.target.value;changed()});
 const has=k=>state.data[k]!==undefined&&!isNaN(state.data[k]);
 function paint(){if(done)return;let n=0;ITEMS.forEach(([k],i)=>{const on=has(k);if(on)n++;ticks[i].classList.toggle("on",on);$("c_"+k).classList.toggle("has",on)});
  $("n").textContent=n;gh.forEach(([c,ks])=>{const d=ks.filter(has).length;c.textContent=d+"/"+ks.length;c.classList.toggle("done",d===ks.length)});
  $("st").textContent=note||(saved?"保存済み "+(saved==="済"?"":saved):"")}
-function render(){$("subject").value=state.subject||"";if(SELF){const s=$("subSel");if(NAMES.indexOf(state.subject)<0&&state.subject)s.dataset.new="1";selfUi()}ITEMS.forEach(([k])=>{$("i_"+k).value=has(k)?state.data[k]:""});paint()}
-function changed(){try{localStorage.setItem(LS,JSON.stringify(state))}catch(e){}saved="";$("st").textContent="保存中";paint();$("st").textContent=note||"保存中";clearTimeout(timer);timer=setTimeout(save,600)}
+function render(){$("subject").value=state.subject||"";$("aff").value=state.aff||"";if(SELF){const s=$("subSel");if(NAMES.indexOf(state.subject)<0&&state.subject)s.dataset.new="1";selfUi()}ITEMS.forEach(([k])=>{$("i_"+k).value=has(k)?state.data[k]:""});paint()}
+function changed(){if(state.subject!==lastSubj){lastSubj=state.subject;if(AFFMAP[state.subject]!==undefined){state.aff=AFFMAP[state.subject]||"";$("aff").value=state.aff}}try{localStorage.setItem(LS,JSON.stringify(state))}catch(e){}saved="";$("st").textContent="保存中";paint();$("st").textContent=note||"保存中";clearTimeout(timer);timer=setTimeout(save,600)}
 function save(){if(done)return;google.script.run.withSuccessHandler(()=>{saved=new Date().toTimeString().slice(0,5);paint()})[API[1]](T,state)}
 const missing=()=>ITEMS.filter(([k])=>!has(k));
 function mark(){ITEMS.forEach(([k])=>$("c_"+k).classList.toggle("missing",!has(k)))}
@@ -120,8 +122,8 @@ $("send").onclick=()=>{if(!state.subject.trim()){note="被験者名を入力し�
  $("dmsg").textContent="未入力が"+m.length+"件あります";$("dlist").innerHTML=m.map(x=>"<b>"+x[1]+"</b>").join("");$("dlg").showModal()};
 $("back").onclick=()=>{$("dlg").close();$("c_"+missing()[0][0]).scrollIntoView({block:"center",behavior:"smooth"})};
 $("force").onclick=()=>{$("dlg").close();post()};
-function init(srv){SIGN=!!(srv&&srv.signup);setNames(srv&&srv.names);let loc=null;try{loc=JSON.parse(localStorage.getItem(LS)||"null")}catch(e){}
- const n=s=>s?Object.keys(s.data||{}).length:-1;state=(n(loc)>n(srv)?loc:srv)||state;state.data=state.data||{};if(SELF){const nm=(srv&&srv.names)||[];if(nm.length&&!state.subject)state.subject=nm[0]}saved=srv&&n(srv)>0?"済":"";render();if(!saved)$("st").textContent="自動で下書き保存"}
+function init(srv){SIGN=!!(srv&&srv.signup);const affs=(srv&&srv.affs)||[];AFFMAP=(srv&&srv.affMap)||{};$("aff").innerHTML='<option value="">（なし）</option>'+affs.map(a=>`<option>${a.replace(/[<&]/g,"")}</option>`).join("");$("affBox").hidden=!affs.length;setNames(srv&&srv.names);let loc=null;try{loc=JSON.parse(localStorage.getItem(LS)||"null")}catch(e){}
+ const n=s=>s?Object.keys(s.data||{}).length:-1;state=(n(loc)>n(srv)?loc:srv)||state;state.data=state.data||{};state.aff=state.aff||"";if(SELF){const nm=(srv&&srv.names)||[];if(nm.length&&!state.subject)state.subject=nm[0]}saved=srv&&n(srv)>0?"済":"";lastSubj=state.subject;if(!state.aff&&AFFMAP[state.subject])state.aff=AFFMAP[state.subject];render();if(!saved)$("st").textContent="自動で下書き保存"}
 function start(){google.script.run.withSuccessHandler(init).withFailureHandler(e=>{const m=(e&&e.message||"").replace(/^Error: /,"");if(/スタッフ|無効|認証|登録/.test(m))fatal(m);else init(null)})[API[0]](T)}
 if(T)start();
 else if(B.liff&&window.liff){liff.init({liffId:B.liff}).then(()=>{if(!liff.isLoggedIn()){liff.login();return}T="idt:"+liff.getIDToken();start()}).catch(()=>fatal("LINEの認証に失敗しました。LINEで「フォーム」と送って、開き直してください。"))}

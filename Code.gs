@@ -28,6 +28,8 @@ const ITEMS = [
 const N = ITEMS.length;
 const REC = "全身測定", SES = "状態", DRAFT = "下書き", LINK = "本人リンク", INV = "招待コード", REQ = "登録申請", DEL = "削除済み";
 const COL0 = 5; // 項目の先頭列（E列）
+const AFFILS = ["可児工業野球部"];   // 所属の選択肢（増やすときは、ここに足す。空欄＝所属なし）
+const AFF_COL = COL0 + N;           // 所属は、最後の項目の右隣の列
 
 /* ---------- 初期設定（最初に1回だけ実行） ---------- */
 function setup() {
@@ -43,7 +45,7 @@ function repairHeader() {
   const sh = sheet_(REC);
   if (String(sh.getRange(1, 1).getValue()) === "ID") return "見出し行はあります。直す必要はありません。";
   sh.insertRowBefore(1);
-  const heads = ["ID", "測定日時", "被験者", "状態"].concat(ITEMS.map(i => i[1] + (i[2] ? "(" + i[2] + ")" : "")));
+  const heads = ["ID", "測定日時", "被験者", "状態"].concat(ITEMS.map(i => i[1] + (i[2] ? "(" + i[2] + ")" : ""))).concat(["所属"]);
   sh.getRange(1, 1, 1, heads.length).setValues([heads])
     .setFontWeight("bold").setBackground("#F6C90E").setHorizontalAlignment("center").setWrap(true);
   sh.setFrozenRows(1); sh.setFrozenColumns(3);
@@ -62,7 +64,7 @@ function sheet_(name) {
   if (!sh || sh.getLastRow() === 0) {
     if (!sh) sh = ss.insertSheet(name);
     if (name === REC) {
-      const heads = ["ID", "測定日時", "被験者", "状態"].concat(ITEMS.map(i => i[1] + (i[2] ? "(" + i[2] + ")" : "")));
+      const heads = ["ID", "測定日時", "被験者", "状態"].concat(ITEMS.map(i => i[1] + (i[2] ? "(" + i[2] + ")" : ""))).concat(["所属"]);
       sh.getRange(1, 1, 1, heads.length).setValues([heads])
         .setFontWeight("bold").setBackground("#F6C90E").setHorizontalAlignment("center").setWrap(true);
       sh.getRange("B:C").setNumberFormat("@");
@@ -281,17 +283,28 @@ function reply_(token, msgs, buttons) {
 function clean_(st) {
   const data = {};
   ITEMS.forEach(i => { const v = st && st.data && st.data[i[0]]; if (typeof v === "number" && isFinite(v)) data[i[0]] = v; });
-  return { subject: String((st && st.subject) || "").trim().slice(0, 50), data: data };
+  const aff = String((st && st.aff) || "");
+  return { subject: String((st && st.subject) || "").trim().slice(0, 50), data: data, aff: AFFILS.indexOf(aff) >= 0 ? aff : "" };
 }
+// 所属は、下書きの data の中に「_aff」として一緒に保存する（下書きシートの列は増やさない）
 function draftGet_(key, names) {
-  const v = sheet_(DRAFT).getDataRange().getValues();
-  for (let i = 1; i < v.length; i++) if (v[i][0] === key) return { subject: String(v[i][1]), data: JSON.parse(v[i][2] || "{}"), names: names };
-  return { subject: "", data: {}, names: names };
+  const v = sheet_(DRAFT).getDataRange().getValues(), extra = { names: names, affs: AFFILS, affMap: affMap_(names) };
+  for (let i = 1; i < v.length; i++) if (v[i][0] === key) {
+    const d = JSON.parse(v[i][2] || "{}"), aff = AFFILS.indexOf(d._aff) >= 0 ? d._aff : ""; delete d._aff;
+    return Object.assign({ subject: String(v[i][1]), data: d, aff: aff }, extra);
+  }
+  return Object.assign({ subject: "", data: {}, aff: "" }, extra);
 }
+// 名前ごとの、いちばん新しい所属（その人を選んだとき、所属を自動で入れる）
+function affMap_(names) {
+  const m = {}; allRecords_().forEach(r => { if (!names || names.indexOf(r.subject) >= 0) m[r.subject] = r.aff; });
+  return m;
+}
+function lastAff_(subject) { return affMap_([subject])[subject] || ""; }
 function draftSave_(key, c) {
   const sh = sheet_(DRAFT), lock = LockService.getScriptLock(); lock.waitLock(20000);
   try {
-    const v = sh.getDataRange().getValues(), row = [key, c.subject, JSON.stringify(c.data), now_()];
+    const v = sh.getDataRange().getValues(), row = [key, c.subject, JSON.stringify(Object.assign({}, c.data, { _aff: c.aff || "" })), now_()];
     for (let i = 1; i < v.length; i++) if (v[i][0] === key) { sh.getRange(i + 1, 1, 1, 4).setValues([row]); return { ok: true }; }
     sh.appendRow(row);
   } finally { lock.releaseLock(); }
@@ -308,7 +321,7 @@ function apiSubmit(t, state) {
   if (!c.subject) throw new Error("被験者名を入力してください");
   const lock = LockService.getScriptLock(); lock.waitLock(20000);
   try {
-    addRecord_(c.subject, c.data, Object.keys(c.data).length === N ? "完了" : "一部未入力");
+    addRecord_(c.subject, c.data, Object.keys(c.data).length === N ? "完了" : "一部未入力", c.aff);
     draftClear_(uid);
   } finally { lock.releaseLock(); }
   // まだLINEと紐づいていない被験者には、その場で読み取れる登録用コード（24時間有効）を返す
@@ -367,7 +380,7 @@ function apiSelfSubmit(t, state) {
       if (nameTaken_(c.subject)) throw new Error("この名前はすでに使われています。登録済みの方のQRコードを読み取るか、担当者に連絡してください。");
       linkUser_(uid, c.subject, "自己登録");
     }
-    addRecord_(c.subject, c.data, (Object.keys(c.data).length === N ? "完了" : "一部未入力") + "（本人入力）");
+    addRecord_(c.subject, c.data, (Object.keys(c.data).length === N ? "完了" : "一部未入力") + "（本人入力）", c.aff);
     draftClear_("self:" + uid);
   } finally { lock.releaseLock(); }
   return { ok: true, invite: null, created: isNew };
@@ -390,7 +403,7 @@ function checkAdmin_(key) {
 }
 function apiAdminAll(key) {
   checkAdmin_(key);
-  return { items: ITEMS, records: allRecords_() };
+  return { items: ITEMS, records: allRecords_(), affs: AFFILS };
 }
 function adminLink_(uid) {
   if (isAdmin_(uid))
@@ -399,9 +412,11 @@ function adminLink_(uid) {
 }
 
 /* ---------- 記録 ---------- */
-function addRecord_(subject, data, status) {
+function addRecord_(subject, data, status, aff) {
   const rec = sheet_(REC), row = rec.getLastRow() + 1;
-  const vals = [row - 1, now_(), subject, status].concat(ITEMS.map(i => data[i[0]] === undefined ? "" : data[i[0]]));
+  if (String(rec.getRange(1, AFF_COL).getValue()) === "")   // 所属の列ができる前のシートには、見出しを足す
+    { const h = rec.getRange(1, AFF_COL); h.setValue("所属"); h.setFontWeight("bold"); h.setBackground("#F6C90E"); h.setHorizontalAlignment("center"); }
+  const vals = [row - 1, now_(), subject, status].concat(ITEMS.map(i => data[i[0]] === undefined ? "" : data[i[0]]), [AFFILS.indexOf(aff) >= 0 ? aff : ""]);
   rec.getRange(row, 1, 1, vals.length).setValues([vals]);
   return row;
 }
@@ -415,7 +430,7 @@ function allRecords_() {
     const d = {};
     ITEMS.forEach((it, i) => { if (typeof r[COL0 - 1 + i] === "number") d[it[0]] = r[COL0 - 1 + i]; });
     const at = r[1] instanceof Date ? Utilities.formatDate(r[1], "Asia/Tokyo", "yyyy-MM-dd HH:mm") : String(r[1]);
-    return { id: String(r[0]), at: at, subject: String(r[2]), st: String(r[3]), data: d };
+    return { id: String(r[0]), at: at, subject: String(r[2]), st: String(r[3]), aff: String(r[COL0 - 1 + N] || ""), data: d };
   });
 }
 function knownSubjects_() {
@@ -490,7 +505,7 @@ function handle_(uid, text) {
       "\n「推移 名前 項目」: 推移グラフ（例: 推移 山田太郎 握力右）\n「前回比 名前」: 前回との比較\n「名簿」: 登録済みの名前一覧\n「管理」: 管理画面（管理者のみ）\n※名前を省略すると、直近に入力した人になります。"];
   }
   if (s.stage === "name") {
-    s.subject = text; s.stage = "items"; s.idx = 0; s.rid = addRecord_(text, {}, "入力中"); saveSession_(uid, s);
+    s.subject = text; s.stage = "items"; s.idx = 0; s.rid = addRecord_(text, {}, "入力中", lastAff_(text)); saveSession_(uid, s);
     return [text + " さんですね。\n「スキップ」「戻る」「確認」「中断」「中止」も使えます。\n（中断＝あとで続きから、中止＝取りやめ）\n\n" + prompt_(0)];
   }
   // 項目入力中
@@ -779,6 +794,8 @@ function apiAdminRecordUpdate(key, id, patch) {
     const suf = [orig.indexOf("本人入力") >= 0 ? "本人入力" : "", "修正済み"].filter(Boolean).join("・");
     const vals = [at, subject, (cnt === N ? "完了" : "一部未入力") + "（" + suf + "）"].concat(ITEMS.map(i => c.data[i[0]] === undefined ? "" : c.data[i[0]]));
     sh.getRange(row, 2, 1, vals.length).setValues([vals]);
+    const aff = String((patch && patch.aff) || "");
+    sh.getRange(row, AFF_COL).setValue(AFFILS.indexOf(aff) >= 0 ? aff : "");
   } finally { lock.releaseLock(); }
   return { ok: true };
 }

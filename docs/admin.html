@@ -52,7 +52,7 @@ table.plain td,table.plain th{font:400 14px/1.4 "BIZ UDPGothic",sans-serif}table
 @media(max-width:640px){th.item,td.item{min-width:108px}header{padding:10px 12px 0}main{padding:12px}.tools{margin-left:0}}
 </style></head><body>
 <header>
- <div class="row1"><h1>全身測定 管理画面</h1><select id="sub" aria-label="被験者"></select>
+ <div class="row1"><h1>全身測定 管理画面</h1><select id="aff" aria-label="所属" title="所属で絞り込み"></select><select id="sub" aria-label="被験者"></select>
   <div class="tools"><button id="copyP">表をコピー（Excelに貼り付け）</button><button id="csvP" class="pri">この人をCSV</button><button id="csvA">全員をCSV</button></div></div>
  <nav role="tablist"><button role="tab" id="t1" aria-selected="true">個人の結果</button><button role="tab" id="t2" aria-selected="false">全体の統計</button><button role="tab" id="t3" aria-selected="false">本人リンク</button><button role="tab" id="t4" aria-selected="false">記録の修正</button></nav>
 </header>
@@ -65,7 +65,7 @@ const GROUPS=[["身長",["height"]],["握力",["grip_r","grip_l"]],["ピンチ�
 ["跳躍",["chouyaku","yubitaka","jump","joso","hannou"]],["プランク",["plank"]]];
 const PAIRS=[["握力","grip_r","grip_l"],["KTW","ktw_r","ktw_l"],["SLR","slr_r","slr_l"],["HBD","hbd_r","hbd_l"],["筋出力","muscle_r","muscle_l"],["割り（右割・左割）","migiwari","hidariwari"],["立幅（片足）","tachihaba_r","tachihaba_l"]];
 const $=id=>document.getElementById(id);
-let ITEMS=[],L={},U={},R=[],subjects=[],LV={},tab=1,selItem=null,statItem=null;
+let ITEMS=[],AFFS=[],AFF={},LASTD=null,L={},U={},R=[],subjects=[],LV={},tab=1,selItem=null,statItem=null;
 const fmt=v=>v===undefined||v===null||isNaN(v)?"":String(+(+v).toFixed(2));
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 function stat(a){const n=a.length;if(!n)return null;const s=[...a].sort((x,y)=>x-y),m=a.reduce((x,y)=>x+y,0)/n;
@@ -153,8 +153,8 @@ function tableText(sep,q){const s=$("sub").value,{rows,out}=gridData(s);const Q=
  const L1=[["被験者",s]].map(a=>a.map(Q).join(sep)),H=["項目","単位"].concat(rows.map(r=>r.at)).concat(["前回比","最高","平均","全体平均","全体順位","偏差値"]).map(Q).join(sep);
  const B=out.filter(o=>o.k).map(o=>[L[o.k],U[o.k]||""].concat(o.vals.map(fmt)).concat([o.diff===null?"":fmt(o.diff),o.have.length?fmt(Math.max(...o.have)):"",o.have.length?fmt(o.have.reduce((a,b)=>a+b,0)/o.have.length):"",o.st?fmt(o.st.mean):"",o.rank,o.dev]).map(Q).join(sep));
  return[L1[0],H].concat(B).join("\r\n")}
-function allText(){const H=["測定日時","被験者"].concat(ITEMS.map(i=>i[1]+(i[2]?"("+i[2]+")":""))).map(v=>'"'+v+'"').join(",");
- return[H].concat(R.filter(r=>Object.keys(r.data).length).map(r=>['"'+r.at+'"','"'+r.subject.replace(/"/g,'""')+'"'].concat(ITEMS.map(i=>fmt(r.data[i[0]]))).join(","))).join("\r\n")}
+function allText(){const H=["測定日時","被験者","所属"].concat(ITEMS.map(i=>i[1]+(i[2]?"("+i[2]+")":""))).map(v=>'"'+v+'"').join(",");
+ return[H].concat(R.filter(r=>Object.keys(r.data).length).map(r=>['"'+r.at+'"','"'+r.subject.replace(/"/g,'""')+'"','"'+(r.aff||"")+'"'].concat(ITEMS.map(i=>fmt(r.data[i[0]]))).join(","))).join("\r\n")}
 function download(name,text){try{const a=document.createElement("a");a.href=URL.createObjectURL(new Blob(["﻿"+text],{type:"text/csv;charset=utf-8"}));a.download=name;document.body.appendChild(a);a.click();a.remove()}catch(e){flash("ダウンロードできませんでした。「表をコピー」を使ってください")}}
 function copy(text){const ok=()=>flash("コピーしました。Excelに貼り付けてください");const fb=()=>{const t=document.createElement("textarea");t.value=text;document.body.appendChild(t);t.select();try{document.execCommand("copy");ok()}catch(e){flash("コピーできませんでした")}t.remove()};
  try{navigator.clipboard.writeText(text).then(ok,fb)}catch(e){fb()}}
@@ -169,8 +169,8 @@ function renderFix(){const s=$("sub").value,rows=R.filter(r=>r.subject===s).sort
  let h=`<p class="note">入力ミスや、いたずらの登録を直します。削除した記録は、スプレッドシートの「削除済み」シートに残ります。</p>
  <div class="panel" style="margin-top:6px"><h2>${esc(s)} さんの名前を変更</h2><input id="nn" value="${esc(s)}" maxlength="50" style="font:700 16px inherit;font-family:inherit;padding:8px;border:2px solid var(--ink);border-radius:6px;min-width:220px"> <button class="pri" id="rn">名前を変更</button>
  <p class="note" style="margin-top:6px">この人の記録とLINEの紐づけが、まとめて新しい名前になります。すでにある名前を入れると、統合するか確認します。</p></div>
- <div class="panel"><h2>${esc(s)} さんの記録（${rows.length}件）</h2><div class="sheet" style="max-height:none"><table class="plain"><thead><tr><th>測定日時</th><th>状態</th><th>項目数</th><th></th></tr></thead><tbody>`+
- rows.map(r=>`<tr><td style="text-align:left">${esc(r.at)}</td><td style="text-align:left">${esc(r.st||"")}</td><td class="n">${Object.keys(r.data).length}/${ITEMS.length}</td><td style="text-align:left"><button data-e="${esc(r.id)}">修正</button> <button data-d="${esc(r.id)}">削除</button></td></tr>`).join("")+
+ <div class="panel"><h2>${esc(s)} さんの記録（${rows.length}件）</h2><div class="sheet" style="max-height:none"><table class="plain"><thead><tr><th>測定日時</th><th>所属</th><th>状態</th><th>項目数</th><th></th></tr></thead><tbody>`+
+ rows.map(r=>`<tr><td style="text-align:left">${esc(r.at)}</td><td style="text-align:left">${esc(r.aff||"")}</td><td style="text-align:left">${esc(r.st||"")}</td><td class="n">${Object.keys(r.data).length}/${ITEMS.length}</td><td style="text-align:left"><button data-e="${esc(r.id)}">修正</button> <button data-d="${esc(r.id)}">削除</button></td></tr>`).join("")+
  `</tbody></table></div></div><div id="ed"></div>`;
  $("main").innerHTML=h;
  $("rn").onclick=()=>{const to=$("nn").value.trim();if(!to||to===s)return flash("新しい名前を入力してください");rename(s,to,false)};
@@ -182,20 +182,23 @@ function fail(e){flash((e&&e.message||"失敗しました").replace(/^Error: /,"
 function rename(from,to,merge){google.script.run.withSuccessHandler(()=>{flash("名前を変更しました");reload($("nn")?to:null)})
  .withFailureHandler(e=>{if(e&&/EXISTS/.test(e.message||"")){const b=$("rn");b.textContent="すでにある名前です。統合する";b.onclick=()=>rename(from,to,true);flash("同じ名前の人がいます。統合するときは、もう一度ボタンを押してください")}else fail(e)}).apiAdminRename(KEY,from,to,merge)}
 function openEdit(id){const r=R.find(x=>x.id===id);if(!r)return;editId=id;
- let h=`<div class="panel"><h2>記録の修正</h2><p class="note">空欄にすると、その項目は未入力になります。</p><label>測定日時 <input id="ea" type="datetime-local" value="${esc(r.at.replace(" ","T"))}"></label> <label>名前 <input id="es" value="${esc(r.subject)}" maxlength="50"></label>`;
+ let h=`<div class="panel"><h2>記録の修正</h2><p class="note">空欄にすると、その項目は未入力になります。</p><label>測定日時 <input id="ea" type="datetime-local" value="${esc(r.at.replace(" ","T"))}"></label> <label>名前 <input id="es" value="${esc(r.subject)}" maxlength="50"></label> <label>所属 <select id="ef"><option value="">（なし）</option>${AFFS.map(a=>`<option${a===r.aff?" selected":""}>${esc(a)}</option>`).join("")}</select></label>`;
  GROUPS.forEach(([g,ks])=>{h+=`<h2 style="margin-top:14px">${g}</h2><div style="display:flex;flex-wrap:wrap;gap:10px">`+ks.filter(k=>L[k]).map(k=>`<label style="font-size:12px;color:var(--sub)">${esc(L[k])}${U[k]?"（"+U[k]+"）":""}<br><input data-k="${k}" type="number" step="any" inputmode="decimal" value="${r.data[k]===undefined?"":r.data[k]}" style="width:110px;font:600 18px var(--num);padding:6px;border:2px solid var(--ink);border-radius:6px"></label>`).join("")+"</div>"});
  h+=`<p style="margin-top:16px"><button class="pri" id="sv">保存する</button> <button id="cx">やめる</button></p></div>`;
  $("ed").innerHTML=h;$("ed").scrollIntoView({behavior:"smooth"});
  $("cx").onclick=()=>{editId=null;$("ed").innerHTML=""};
  $("sv").onclick=()=>{const data={};document.querySelectorAll("#ed input[data-k]").forEach(i=>{if(i.value!==""&&isFinite(+i.value))data[i.dataset.k]=+i.value});
   const at=$("ea").value.replace("T"," ").slice(0,16);$("sv").disabled=true;
-  google.script.run.withSuccessHandler(()=>{editId=null;flash("保存しました");reload()}).withFailureHandler(e=>{$("sv").disabled=false;fail(e)}).apiAdminRecordUpdate(KEY,id,{at:at,subject:$("es").value,data:data})}}
+  google.script.run.withSuccessHandler(()=>{editId=null;flash("保存しました");reload()}).withFailureHandler(e=>{$("sv").disabled=false;fail(e)}).apiAdminRecordUpdate(KEY,id,{at:at,subject:$("es").value,aff:$("ef").value,data:data})}}
 function reload(selectSub){google.script.run.withSuccessHandler(d=>init(d,true,selectSub)).withFailureHandler(fail).apiAdminAll(KEY)}
-function init(d,keep,pick){const prev=keep?$("sub").value:null;ITEMS=d.items;ITEMS.forEach(([k,l,u])=>{L[k]=l;U[k]=u});R=d.records;
- const cnt={};R.forEach(r=>{if(Object.keys(r.data).length)cnt[r.subject]=(cnt[r.subject]||0)+1});subjects=Object.keys(cnt).sort();
- if(!subjects.length){$("main").innerHTML='<p class="msg">まだ測定データがありません。</p>';return}
+function init(d,keep,pick){LASTD=d;const prev=keep?$("sub").value:null;ITEMS=d.items;ITEMS.forEach(([k,l,u])=>{L[k]=l;U[k]=u});R=d.records;AFFS=d.affs||[];
+ const fa0=$("aff").value;$("aff").innerHTML='<option value="">所属：全員</option>'+AFFS.map(a=>`<option value="${esc(a)}">${esc(a)}</option>`).join("")+'<option value="__none__">所属なし</option>';$("aff").value=[...$("aff").options].some(o=>o.value===fa0)?fa0:"";$("aff").hidden=!AFFS.length;
+ const cnt={};AFF={};R.forEach(r=>{if(Object.keys(r.data).length){cnt[r.subject]=(cnt[r.subject]||0)+1;AFF[r.subject]=r.aff||""}});
+ const fa=$("aff").value;subjects=Object.keys(cnt).filter(s=>fa===""||(fa==="__none__"?!AFF[s]:AFF[s]===fa)).sort();
+ if(!subjects.length){$("sub").innerHTML="";$("main").innerHTML='<p class="msg">'+(fa?"この所属の測定データはありません。":"まだ測定データがありません。")+'</p>';return}
  $("sub").innerHTML=subjects.map(s=>`<option value="${esc(s)}">${esc(s)}（${cnt[s]}回）</option>`).join("");
- const last=[...R].reverse().find(r=>Object.keys(r.data).length);if(last)$("sub").value=last.subject;
+ const last=[...R].reverse().find(r=>Object.keys(r.data).length&&subjects.indexOf(r.subject)>=0);if(last)$("sub").value=last.subject;
  if(prev&&subjects.indexOf(prev)>=0)$("sub").value=prev;if(pick&&subjects.indexOf(pick)>=0)$("sub").value=pick;buildLV();render()}
+$("aff").onchange=()=>{if(LASTD)init(LASTD,false)};
 if(!KEY){$("main").innerHTML='<p class="msg">管理画面のリンクが正しくありません。LINEで「管理」と送って、届いたリンクから開いてください。</p>'}else google.script.run.withSuccessHandler(init).withFailureHandler(e=>{$("main").innerHTML='<p class="msg">'+esc((e&&e.message||"読み込みに失敗しました").replace(/^Error: /,""))+"</p>"}).apiAdminAll(KEY);
 </script></body></html>
