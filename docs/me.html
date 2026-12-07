@@ -1,0 +1,72 @@
+<!doctype html><html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>全身測定 マイページ</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=BIZ+UDPGothic:wght@400;700&family=Barlow+Condensed:wght@500;600&display=swap" rel="stylesheet">
+<meta name="robots" content="noindex">
+<script src="config.js"></script><script src="items.js"></script><script src="api.js"></script>
+<script>if(window.CFG&&CFG.LIFF_ID)document.write('<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"><\/script>')</script>
+<style>
+:root{--ink:#15181C;--tape:#F6C90E;--mark:#FBEDA6;--rule:#C9CED3;--sub:#5B636B;--num:"Barlow Condensed","Arial Narrow","Hiragino Sans",sans-serif}
+*{box-sizing:border-box}
+body{margin:0;background:#fff;color:var(--ink);font-family:"BIZ UDPGothic","Hiragino Sans","Yu Gothic",sans-serif;padding-bottom:40px}
+header{background:var(--tape);border-bottom:2px solid var(--ink);padding:14px 16px 12px}
+header small{font-size:12px}header h1{margin:2px 0 0;font-size:24px;line-height:1.2}
+.pick{display:flex;align-items:center;gap:8px;margin-top:10px;font-size:13px}
+select{font:700 15px/1 inherit;font-family:inherit;padding:8px;border:2px solid var(--ink);border-radius:6px;background:#fff;flex:1;max-width:240px}
+main{max-width:560px;margin:auto;padding:0 16px}
+h2{margin:26px 0 0;font-size:16px;border-top:2px solid var(--ink);padding-top:8px}
+.it{display:grid;grid-template-columns:1fr auto;gap:0 12px;align-items:end;padding:10px 4px;border-bottom:1px solid #E7EAEC;cursor:pointer}
+.it:focus-visible{outline:3px solid var(--tape)}
+.lb{font-size:14px}.val{font:600 30px/1 var(--num);text-align:right}.val small{font:400 12px "BIZ UDPGothic",sans-serif;color:var(--sub);margin-left:3px}
+.sub{grid-column:1/3;display:flex;gap:14px;font-size:12px;color:var(--sub);margin-top:4px}
+.d{font-weight:700;color:var(--ink);background:var(--mark);padding:0 6px;border-radius:3px}
+.chart{padding:6px 0 14px;border-bottom:1px solid #E7EAEC}
+.msg{padding:48px 20px;max-width:520px;margin:auto;color:var(--sub);line-height:1.8}.msg h1{color:var(--ink);font-size:26px;margin:0 0 8px}
+.selfgo{display:block;text-align:center;font-size:15px;font-weight:700;color:var(--ink);background:#fff;border:2px solid var(--ink);padding:12px;text-decoration:none;border-radius:6px}
+.note{font-size:12px;color:var(--sub);margin:16px 0 0;line-height:1.7}
+svg text{font-family:"BIZ UDPGothic",sans-serif}
+</style></head><body>
+<header><small>自分の結果</small><h1 id="nm">読み込み中…</h1><div class="pick" id="whop" hidden><label for="who">見る人</label><select id="who"></select></div><div class="pick" id="pick" hidden><label for="dt">測定日</label><select id="dt"></select></div></header>
+<main id="main"></main>
+<script>
+const Q=new URLSearchParams(location.search),B={t:Q.get("t")||"",liff:(window.CFG&&CFG.LIFF_ID)||""};let T=B.t||"";
+const GROUPS=[["身長",["height"]],["握力",["grip_r","grip_l"]],["ピンチ圧",["pinch_12","pinch_13","pinch_123","pinch_hasami"]],
+["柔軟性",["ffd","ktw_r","ktw_l","slr_r","slr_l","hbd_r","hbd_l"]],["肺活量・BOBO",["vc","bobo"]],["筋出力",["muscle_r","muscle_l"]],
+["開脚",["kaikyaku","migiwari","hidariwari","w","agura"]],["立幅",["tachihaba_both","tachihaba_r","tachihaba_l"]],
+["跳躍",["chouyaku","yubitaka","jump","joso","hannou"]],["プランク",["plank"]]];
+const $=id=>document.getElementById(id);
+const fmt=v=>v===undefined||v===null||isNaN(v)?"":String(+(+v).toFixed(2));
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+let D=null,L={},U={},open=null;
+function fatal(m){document.body.innerHTML='<div class="msg"><h1>開けません</h1><p>'+esc(m)+"</p></div>"}
+function chart(pts,avg){if(!pts.length)return"";const W=520,H=210,l=40,r=44,t=24,b=36;
+ const vs=pts.map(p=>p[1]).concat(avg===null?[]:[avg]);let mn=Math.min(...vs),mx=Math.max(...vs);if(mn===mx){mn-=1;mx+=1}const pad=(mx-mn)*.15;mn-=pad;mx+=pad;
+ const X=i=>pts.length===1?(l+(W-l-r)/2):l+i*(W-l-r)/(pts.length-1),Y=v=>t+(1-(v-mn)/(mx-mn))*(H-t-b);
+ let s=`<svg viewBox="0 0 ${W} ${H}" style="width:100%" role="img">`;
+ for(let i=0;i<=3;i++){const v=mn+(mx-mn)*i/3,y=Y(v);s+=`<line x1="${l}" x2="${W-r}" y1="${y}" y2="${y}" stroke="#E7EAEC"/><text x="${l-5}" y="${y+4}" text-anchor="end" font-size="10" fill="#5B636B">${fmt(v)}</text>`}
+ if(avg!==null)s+=`<line x1="${l}" x2="${W-r}" y1="${Y(avg)}" y2="${Y(avg)}" stroke="#5B636B" stroke-dasharray="5 4"/><text x="${W-r}" y="${Y(avg)-5}" text-anchor="end" font-size="10" fill="#5B636B">みんなの平均 ${fmt(avg)}</text>`;
+ s+=`<polyline fill="none" stroke="#15181C" stroke-width="2.2" points="${pts.map((p,i)=>X(i)+","+Y(p[1])).join(" ")}"/>`;
+ pts.forEach((p,i)=>{s+=`<circle cx="${X(i)}" cy="${Y(p[1])}" r="5" fill="#F6C90E" stroke="#15181C" stroke-width="2"/><text x="${X(i)}" y="${Y(p[1])-9}" text-anchor="middle" font-size="12" font-weight="700">${fmt(p[1])}</text><text x="${X(i)}" y="${H-14}" text-anchor="middle" font-size="10" fill="#5B636B">${esc(p[0])}</text>`});
+ return s+"</svg>"}
+function render(){const recs=D.records,ix=+$("dt").value,cur=recs[ix];let h="";
+ GROUPS.forEach(([g,ks])=>{let part="";ks.forEach(k=>{if(cur.data[k]===undefined)return;
+  let prev;for(let i=ix-1;i>=0;i--)if(recs[i].data[k]!==undefined){prev=recs[i].data[k];break}
+  const d=prev===undefined?null:cur.data[k]-prev,a=D.agg[k];
+  part+=`<div class="it" tabindex="0" role="button" data-k="${k}"><span class="lb">${esc(L[k])}</span><span class="val">${fmt(cur.data[k])}<small>${U[k]||""}</small></span>`+
+   `<span class="sub">${d===null?"":`<span>前回より <span class="d">${d>0?"▲":d<0?"▼":"＝"}${fmt(Math.abs(d))}</span></span>`}${a?`<span>みんなの平均 ${fmt(a.mean)}</span>`:""}</span></div>${open===k?`<div class="chart">${chart(recs.filter(r=>r.data[k]!==undefined).map(r=>[r.at.slice(5,10),r.data[k]]),a?a.mean:null)}</div>`:""}`});
+  if(part)h+=`<h2>${g}</h2>`+part});
+ h+='<p class="note">項目を押すと、これまでの推移が出ます。「みんなの平均」は、5人以上が測定した項目だけ表示されます。</p>';
+ h+=D.selfUrl?`<p class="note"><a class="selfgo" target="_top" href="${esc(D.selfUrl)}">自分で結果を入力する</a></p>`:"";
+ $("main").innerHTML=h;
+ document.querySelectorAll(".it").forEach(e=>{const go=()=>{open=open===e.dataset.k?null:e.dataset.k;render()};e.onclick=go;e.onkeydown=ev=>{if(ev.key==="Enter"||ev.key===" "){ev.preventDefault();go()}}})}
+function init(d){D=d;open=null;d.items.forEach(([k,l,u])=>{L[k]=l;U[k]=u});$("nm").textContent=d.subject+" さん";
+ const multi=(d.subjects||[]).length>1;$("whop").hidden=!multi;
+ if(multi){$("who").innerHTML=d.subjects.map(s=>`<option value="${esc(s)}">${esc(s)}</option>`).join("");$("who").value=d.subject;$("who").onchange=()=>{$("main").innerHTML="";load($("who").value)}}
+ if(!d.records.length){$("pick").hidden=true;$("main").innerHTML='<div class="msg"><p>測定結果は、まだありません。</p></div>';return}
+ $("dt").innerHTML=d.records.map((r,i)=>`<option value="${i}">${esc(r.at.slice(0,16))}</option>`).join("");$("dt").value=d.records.length-1;$("dt").onchange=render;$("pick").hidden=false;render()}
+function load(who){google.script.run.withSuccessHandler(init).withFailureHandler(e=>fatal((e&&e.message||"読み込みに失敗しました").replace(/^Error: /,""))).apiMy(T,who||"")}
+if(T)load();
+else if(B.liff&&window.liff){liff.init({liffId:B.liff}).then(()=>{if(!liff.isLoggedIn()){liff.login();return}T="idt:"+liff.getIDToken();load()}).catch(()=>fatal("LINEの認証に失敗しました。LINEで「マイページ」と送って、開き直してください。"))}
+else fatal("リンクが無効です。LINEで「マイページ」と送って、開き直してください。");
+</script></body></html>

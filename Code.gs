@@ -1,0 +1,779 @@
+/**
+ * 全身測定 LINEボット（Google Apps Script 版）
+ * データは、このスクリプトを作成したスプレッドシートに保存されます。
+ *  - 「全身測定」シート … 1行=1回の測定（管理側はここをExcel感覚で見る）
+ *  - 「状態」シート     … LINEで1項目ずつ入力中の人の進み具合
+ *  - 「下書き」シート   … 入力フォームの下書き
+ *
+ * 画面（入力フォーム・マイページ・管理画面）は GitHub Pages（docs フォルダ）に置き、
+ * このスクリプトは、LINEのwebhookと、画面からの呼び出し（JSON API）だけを受け持ちます。
+ */
+const ITEMS = [
+  ["height", "身長", "cm"],
+  ["grip_r", "握力：右", "kg"], ["grip_l", "握力：左", "kg"],
+  ["pinch_12", "ピンチ圧 1-2", "kg"], ["pinch_13", "ピンチ圧 1-3", "kg"],
+  ["pinch_123", "ピンチ圧 1-2-3", "kg"], ["pinch_hasami", "ピンチ圧 挟み", "kg"],
+  ["ffd", "FFD", "cm"], ["ktw_r", "KTW：右", "cm"], ["ktw_l", "KTW：左", "cm"],
+  ["slr_r", "SLR：右", "°"], ["slr_l", "SLR：左", "°"],
+  ["hbd_r", "HBD：右", "cm"], ["hbd_l", "HBD：左", "cm"],
+  ["vc", "肺活量", "cc"], ["bobo", "BOBO", "点"],
+  ["muscle_r", "筋出力：右もも", "kg"], ["muscle_l", "筋出力：左もも", "kg"],
+  ["kaikyaku", "開脚", "m"], ["migiwari", "右割", "m"], ["hidariwari", "左割", "m"],
+  ["w", "w", "cm"], ["agura", "あぐら", "cm"],
+  ["tachihaba_both", "立幅：両足", ""], ["tachihaba_r", "立幅：右足", ""], ["tachihaba_l", "立幅：左足", ""],
+  ["chouyaku", "跳躍", ""], ["yubitaka", "指高", ""], ["jump", "ジャンプ", ""],
+  ["joso", "助走", ""], ["hannou", "反応力", ""],
+  ["plank", "プランク", ""],
+];
+const N = ITEMS.length;
+const REC = "全身測定", SES = "状態", DRAFT = "下書き", LINK = "本人リンク", INV = "招待コード", REQ = "登録申請", DEL = "削除済み";
+const COL0 = 5; // 項目の先頭列（E列）
+
+/* ---------- 初期設定（最初に1回だけ実行） ---------- */
+function setup() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  PropertiesService.getScriptProperties().setProperty("SPREADSHEET_ID", ss.getId());
+  const first = ss.getSheets()[0];
+  if (first && /^(シート1|Sheet1)$/.test(first.getName()) && first.getLastRow() === 0) first.setName(REC);
+  sheet_(REC); sheet_(SES); sheet_(DRAFT); sheet_(LINK); sheet_(INV); sheet_(REQ);
+}
+
+/* ---------- シート ---------- */
+function ss_() {
+  const id = PropertiesService.getScriptProperties().getProperty("SPREADSHEET_ID");
+  return id ? SpreadsheetApp.openById(id) : SpreadsheetApp.getActiveSpreadsheet();
+}
+function sheet_(name) {
+  const ss = ss_();
+  let sh = ss.getSheetByName(name);
+  if (!sh) {
+    sh = ss.insertSheet(name);
+    if (name === REC) {
+      const heads = ["ID", "測定日時", "被験者", "状態"].concat(ITEMS.map(i => i[1] + (i[2] ? "(" + i[2] + ")" : "")));
+      sh.getRange(1, 1, 1, heads.length).setValues([heads])
+        .setFontWeight("bold").setBackground("#F6C90E").setHorizontalAlignment("center").setWrap(true);
+      sh.getRange("B:C").setNumberFormat("@");
+      sh.setFrozenRows(1); sh.setFrozenColumns(3);
+      sh.setColumnWidth(2, 130); sh.setColumnWidth(3, 110);
+    } else if (name === SES) {
+      sh.getRange(1, 1, 1, 5).setValues([["userId", "stage", "subject", "idx", "rid"]]);
+    } else if (name === DRAFT) {
+      sh.getRange(1, 1, 1, 4).setValues([["userId", "subject", "data", "updated"]]);
+    } else if (name === LINK) {
+      sh.getRange("A:D").setNumberFormat("@");
+      sh.getRange(1, 1, 1, 4).setValues([["userId", "subject", "linkedAt", "method"]]);
+    } else if (name === INV) {
+      sh.getRange("A:D").setNumberFormat("@");
+      sh.getRange(1, 1, 1, 4).setValues([["code", "subject", "expires", "used"]]);
+    } else if (name === REQ) {
+      sh.getRange("A:E").setNumberFormat("@");
+      sh.getRange(1, 1, 1, 5).setValues([["userId", "displayName", "claimedName", "lastMessage", "at"]]);
+    }
+  }
+  return sh;
+}
+function now_() { return Utilities.formatDate(new Date(), "Asia/Tokyo", "yyyy-MM-dd HH:mm"); }
+
+/* ---------- 署名つきリンク ---------- */
+function props_() { return PropertiesService.getScriptProperties(); }
+function sign_(uid) {
+  const key = props_().getProperty("LINE_CHANNEL_SECRET") || props_().getProperty("ADMIN_KEY") || "dev";
+  const sig = Utilities.computeHmacSha256Signature(uid, key);
+  return uid + "." + sig.map(b => ("0" + (b & 0xff).toString(16)).slice(-2)).join("").slice(0, 20);
+}
+function verify_(t) {
+  t = String(t || "");
+  if (t.indexOf("idt:") === 0) return verifyIdToken_(t.slice(4)); // LIFF（LINEアプリ内で開いたとき）
+  const i = t.lastIndexOf(".");
+  const uid = t.slice(0, i);
+  if (!uid || sign_(uid) !== t) throw new Error("リンクが無効です。LINEで「フォーム」と送り直してください。");
+  return uid;
+}
+function hex_(bytes) { return bytes.map(b => ("0" + (b & 0xff).toString(16)).slice(-2)).join(""); }
+function verifyIdToken_(idt) {
+  const cache = CacheService.getScriptCache();
+  const ck = "idt_" + hex_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, idt)).slice(0, 32);
+  const hit = cache.get(ck); if (hit) return hit;
+  const cid = props_().getProperty("LOGIN_CHANNEL_ID");
+  if (!cid) throw new Error("LOGIN_CHANNEL_ID が設定されていません。");
+  const r = UrlFetchApp.fetch("https://api.line.me/oauth2/v2.1/verify", {
+    method: "post", payload: { id_token: idt, client_id: cid }, muteHttpExceptions: true });
+  if (r.getResponseCode() !== 200) throw new Error("LINEの認証に失敗しました。LINEからもう一度開いてください。");
+  const sub = JSON.parse(r.getContentText()).sub;
+  if (!sub) throw new Error("LINEの認証に失敗しました。LINEからもう一度開いてください。");
+  cache.put(ck, sub, 600);
+  return sub;
+}
+function ids_(name) { return (props_().getProperty(name) || "").split(",").map(s => s.trim()).filter(Boolean); }
+function isAdmin_(uid) { return ids_("ADMIN_USER_IDS").indexOf(uid) >= 0; }
+// ADMIN_USER_IDS / STAFF_USER_IDS が両方未設定の間は、全員をスタッフ扱い（初期設定中）
+function isStaff_(uid) {
+  const a = ids_("ADMIN_USER_IDS"), s = ids_("STAFF_USER_IDS");
+  if (!a.length && !s.length) return true;
+  return a.indexOf(uid) >= 0 || s.indexOf(uid) >= 0;
+}
+function verifyStaff_(t) {
+  const uid = verify_(t);
+  if (!isStaff_(uid)) throw new Error("スタッフ専用のページです。");
+  return uid;
+}
+// 画面は GitHub Pages に置く（スクリプトプロパティ PAGES_URL に、そのアドレスを登録）
+function pagesBase_() {
+  const b = (props_().getProperty("PAGES_URL") || "").trim();
+  if (!b) {
+    const e = new Error("画面のアドレスが未設定です。スクリプトプロパティ PAGES_URL に、GitHub Pagesのアドレスを登録してください。");
+    e.userFacing = true; throw e;
+  }
+  return b.replace(/\/*$/, "/");
+}
+const PAGE_FILES_ = { form: "form.html", self: "form.html?mode=self", me: "me.html" };
+// USE_LIFF=1 のときはLIFF（LINEアプリ内）のURL、それ以外は署名つきリンク
+function pageUrl_(uid, page) {
+  const base = pagesBase_(), file = PAGE_FILES_[page], lid = props_().getProperty("LIFF_ID");
+  if (props_().getProperty("USE_LIFF") === "1" && lid) return "https://liff.line.me/" + lid + "/" + file;
+  return base + file + (file.indexOf("?") >= 0 ? "&" : "?") + "t=" + sign_(uid);
+}
+function formUrl_(uid) {
+  return "入力フォームはこちら（途中の内容は自動で下書き保存されます）\n" + pageUrl_(uid, "form");
+}
+function myUrl_(uid) { return pageUrl_(uid, "me"); }
+
+/* ---------- 入口（LINEのwebhook と、画面からのAPI呼び出し） ---------- */
+function doGet() { return json_({ ok: true, name: "zenshin-api" }); }
+function doPost(e) {
+  let body;
+  try { body = JSON.parse(e.postData.contents); } catch (err) { return json_({ ok: false, error: "不正なリクエストです" }); }
+  if (body && body.fn !== undefined) return apiDispatch_(body);   // 画面から（GitHub Pages）
+  return webhook_(body);                                          // LINEから
+}
+// 画面から呼べる関数（ここに無い関数は呼べません）
+const API_ = {
+  apiDraftGet, apiDraftSave, apiSubmit, apiMy,
+  apiSelfDraftGet, apiSelfDraftSave, apiSelfSubmit,
+  apiAdminAll, apiAdminIssue, apiAdminLinks, apiAdminUnlink, apiAdminApprove, apiAdminReject,
+  apiAdminRecordUpdate, apiAdminRecordDelete, apiAdminRename,
+};
+function apiDispatch_(body) {
+  const fn = String(body.fn || ""), f = Object.prototype.hasOwnProperty.call(API_, fn) ? API_[fn] : null;
+  if (!f) return json_({ ok: false, error: "不明な操作です" });
+  try { return json_({ ok: true, result: f.apply(null, Array.isArray(body.args) ? body.args : []) }); }
+  catch (err) { return json_({ ok: false, error: String((err && err.message) || err).replace(/^Error: /, "") }); }
+}
+function webhook_(body) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const dest = props_().getProperty("LINE_BOT_USER_ID");
+    if (!dest) console.log("destination=" + body.destination); // 実行ログで確認し、LINE_BOT_USER_ID に設定すると安全です
+    if (dest && body.destination !== dest) return json_({ ok: false });
+    (body.events || []).forEach(ev => {
+      if (ev.type === "follow" && ev.source && ev.source.userId && !isStaff_(ev.source.userId) && signupOn_() && !linksOf_(ev.source.userId).length) {
+        reply_(ev.replyToken, ["友だち追加ありがとうございます。\nはじめての方は、「入力」と送ると、お名前と測定結果を入力して登録できます。"], false);
+      }
+      if (ev.type === "message" && ev.message.type === "text") {
+        let msgs;
+        try { msgs = handle_(ev.source.userId, ev.message.text); }
+        catch (err) { console.error(err); msgs = [err && err.userFacing ? err.message : "エラーが発生しました。もう一度送ってください。"]; }
+        reply_(ev.replyToken, msgs, isStaff_(ev.source.userId));
+      }
+    });
+  } finally { lock.releaseLock(); }
+  return json_({ ok: true });
+}
+function json_(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
+
+function reply_(token, msgs, staff) {
+  if (!msgs || !msgs.length) return;
+  const messages = msgs.map(m => typeof m === "object"
+    ? { type: "flex", altText: m.alt, contents: m.flex }
+    : { type: "text", text: String(m).slice(0, 4900) });
+  // スタッフにはLINE入力用のボタン、本人・保護者には結果を見る用のボタンを付ける
+  messages[messages.length - 1].quickReply = { items: (staff ? ["スキップ", "戻る", "確認"] : ["結果", "入力", "マイページ"]).map(l =>
+    ({ type: "action", action: { type: "message", label: l, text: l } })) };
+  UrlFetchApp.fetch("https://api.line.me/v2/bot/message/reply", {
+    method: "post", contentType: "application/json", muteHttpExceptions: true,
+    headers: { Authorization: "Bearer " + props_().getProperty("LINE_CHANNEL_ACCESS_TOKEN") },
+    payload: JSON.stringify({ replyToken: token, messages: messages }),
+  });
+}
+
+/* ---------- 入力フォーム用API ---------- */
+function clean_(st) {
+  const data = {};
+  ITEMS.forEach(i => { const v = st && st.data && st.data[i[0]]; if (typeof v === "number" && isFinite(v)) data[i[0]] = v; });
+  return { subject: String((st && st.subject) || "").trim().slice(0, 50), data: data };
+}
+function draftGet_(key, names) {
+  const v = sheet_(DRAFT).getDataRange().getValues();
+  for (let i = 1; i < v.length; i++) if (v[i][0] === key) return { subject: String(v[i][1]), data: JSON.parse(v[i][2] || "{}"), names: names };
+  return { subject: "", data: {}, names: names };
+}
+function draftSave_(key, c) {
+  const sh = sheet_(DRAFT), lock = LockService.getScriptLock(); lock.waitLock(20000);
+  try {
+    const v = sh.getDataRange().getValues(), row = [key, c.subject, JSON.stringify(c.data), now_()];
+    for (let i = 1; i < v.length; i++) if (v[i][0] === key) { sh.getRange(i + 1, 1, 1, 4).setValues([row]); return { ok: true }; }
+    sh.appendRow(row);
+  } finally { lock.releaseLock(); }
+  return { ok: true };
+}
+function draftClear_(key) {   // ロックは呼び出し側でかける
+  const sh = sheet_(DRAFT), v = sh.getDataRange().getValues();
+  for (let i = v.length - 1; i >= 1; i--) if (v[i][0] === key) sh.deleteRow(i + 1);
+}
+function apiDraftGet(t) { return draftGet_(verifyStaff_(t), knownSubjects_()); }
+function apiDraftSave(t, state) { return draftSave_(verifyStaff_(t), clean_(state)); }
+function apiSubmit(t, state) {
+  const uid = verifyStaff_(t), c = clean_(state);
+  if (!c.subject) throw new Error("被験者名を入力してください");
+  const lock = LockService.getScriptLock(); lock.waitLock(20000);
+  try {
+    addRecord_(c.subject, c.data, Object.keys(c.data).length === N ? "完了" : "一部未入力");
+    draftClear_(uid);
+  } finally { lock.releaseLock(); }
+  // まだLINEと紐づいていない被験者には、その場で読み取れる登録用コード（24時間有効）を返す
+  // すでに誰かが登録済みでも出す（保護者を追加するため）。linked で画面の文言を変える
+  const iv = issueInvite_(c.subject, 24, true);
+  return { ok: true, invite: { code: iv.code, expires: iv.expires, url: inviteUrl_(iv.code), linked: subjectLinked_(c.subject) } };
+}
+
+/* ---------- 本人入力（登録済みの本人・保護者が、自分の分だけ入力する） ---------- */
+function selfUid_(t) {
+  const uid = verify_(t);
+  if (!linksOf_(uid).length) throw new Error("まだ登録されていません。測定のあとに出るQRコードを読み取って登録してください。");
+  return uid;
+}
+function signupOn_() { return props_().getProperty("SELF_SIGNUP") !== "0"; }
+function nameTaken_(name) {
+  const n = normLabel_(name);
+  return knownSubjects_().concat(sheet_(LINK).getDataRange().getValues().slice(1).map(r => String(r[1])))
+    .some(x => normLabel_(x) === n);
+}
+function selfAccess_(t) {
+  const uid = verify_(t), subs = linksOf_(uid);
+  if (!subs.length && !signupOn_()) throw new Error("まだ登録されていません。担当者に、登録用のQRコードをもらってください。");
+  return { uid: uid, subs: subs };
+}
+function recentSubject_(subs) {
+  const rows = allRecords_();
+  for (let i = rows.length - 1; i >= 0; i--) if (subs.indexOf(rows[i].subject) >= 0) return rows[i].subject;
+  return subs[0];
+}
+function apiSelfDraftGet(t) {
+  const a = selfAccess_(t), d = draftGet_("self:" + a.uid, a.subs);
+  d.signup = signupOn_();
+  if (!d.subject && a.subs.length) d.subject = recentSubject_(a.subs);   // 前回入力した人を、最初から選んでおく
+  return d;
+}
+function apiSelfDraftSave(t, state) {
+  const a = selfAccess_(t);
+  return draftSave_("self:" + a.uid, clean_(state));
+}
+function apiSelfSubmit(t, state) {
+  const a = selfAccess_(t), uid = a.uid, c = clean_(state);
+  if (!Object.keys(c.data).length) throw new Error("1つ以上の項目を入力してください。");
+  const isNew = a.subs.indexOf(c.subject) < 0;
+  if (isNew) {
+    if (!signupOn_()) throw new Error("この人の結果は入力できません。");
+    if (!c.subject || c.subject.length > 30 || /[\u0000-\u001f<>&"]/.test(c.subject)) throw new Error("お名前を入力してください（30文字まで）。");
+    if (a.subs.length >= 10) throw new Error("登録できる人数の上限です。");
+  }
+  const cache = CacheService.getScriptCache(), ck = "selfsub_" + uid, n = Number(cache.get(ck) || 0);
+  if (n >= 10) throw new Error("送信が多すぎます。しばらくしてからもう一度送ってください。");
+  cache.put(ck, String(n + 1), 3600);
+  const lock = LockService.getScriptLock(); lock.waitLock(20000);
+  try {
+    if (isNew) {
+      if (nameTaken_(c.subject)) throw new Error("この名前はすでに使われています。登録済みの方のQRコードを読み取るか、担当者に連絡してください。");
+      linkUser_(uid, c.subject, "自己登録");
+    }
+    addRecord_(c.subject, c.data, (Object.keys(c.data).length === N ? "完了" : "一部未入力") + "（本人入力）");
+    draftClear_("self:" + uid);
+  } finally { lock.releaseLock(); }
+  return { ok: true, invite: null, created: isNew };
+}
+
+/* ---------- 管理画面 ---------- */
+function adminKey_() {
+  let k = props_().getProperty("ADMIN_KEY");
+  if (!k) { k = Utilities.getUuid().replace(/-/g, ""); props_().setProperty("ADMIN_KEY", k); }
+  return k;
+}
+function sameStr_(a, b) {
+  a = String(a); b = String(b);
+  if (a.length !== b.length) return false;
+  let d = 0; for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return d === 0;
+}
+function checkAdmin_(key) {
+  if (!sameStr_(key || "", adminKey_())) throw new Error("管理画面のキーが正しくありません。LINEで「管理」と送って、リンクを確認してください。");
+}
+function apiAdminAll(key) {
+  checkAdmin_(key);
+  return { items: ITEMS, records: allRecords_() };
+}
+function adminLink_(uid) {
+  if (isAdmin_(uid))
+    return "管理画面はこちら（このリンクは他の人に共有しないでください）\n" + pagesBase_() + "admin.html?key=" + adminKey_();
+  return "管理者のみ使えます。\n管理者にするには、スクリプトプロパティ ADMIN_USER_IDS に次のIDを追加してください（複数ならカンマ区切り）:\n" + uid;
+}
+
+/* ---------- 記録 ---------- */
+function addRecord_(subject, data, status) {
+  const rec = sheet_(REC), row = rec.getLastRow() + 1;
+  const vals = [row - 1, now_(), subject, status].concat(ITEMS.map(i => data[i[0]] === undefined ? "" : data[i[0]]));
+  rec.getRange(row, 1, 1, vals.length).setValues([vals]);
+  return row;
+}
+function readData_(row) {
+  const v = sheet_(REC).getRange(row, COL0, 1, N).getValues()[0], d = {};
+  ITEMS.forEach((it, i) => { if (typeof v[i] === "number") d[it[0]] = v[i]; });
+  return d;
+}
+function allRecords_() {
+  return sheet_(REC).getDataRange().getValues().slice(1).filter(r => r[2] !== "").map(r => {
+    const d = {};
+    ITEMS.forEach((it, i) => { if (typeof r[COL0 - 1 + i] === "number") d[it[0]] = r[COL0 - 1 + i]; });
+    const at = r[1] instanceof Date ? Utilities.formatDate(r[1], "Asia/Tokyo", "yyyy-MM-dd HH:mm") : String(r[1]);
+    return { id: String(r[0]), at: at, subject: String(r[2]), st: String(r[3]), data: d };
+  });
+}
+function knownSubjects_() {
+  const s = []; allRecords_().forEach(r => { if (s.indexOf(r.subject) < 0) s.push(r.subject); });
+  return s.sort();
+}
+
+/* ---------- セッション（LINEで1項目ずつ入力） ---------- */
+function getSession_(uid) {
+  const v = sheet_(SES).getDataRange().getValues();
+  for (let i = 1; i < v.length; i++) if (v[i][0] === uid)
+    return { row: i + 1, stage: v[i][1], subject: String(v[i][2]), idx: Number(v[i][3]), rid: Number(v[i][4]) };
+  return null;
+}
+function saveSession_(uid, s) {
+  const sh = sheet_(SES), vals = [[uid, s.stage, s.subject, s.idx, s.rid]];
+  if (s.row) sh.getRange(s.row, 1, 1, 5).setValues(vals);
+  else { sh.appendRow(vals[0]); s.row = sh.getLastRow(); }
+}
+function delSession_(s) { if (s.row) sheet_(SES).deleteRow(s.row); }
+
+function prompt_(i) {
+  const it = ITEMS[i];
+  return "(" + (i + 1) + "/" + N + ") " + it[1] + (it[2] ? "（" + it[2] + "）" : "") + "\n数値を送ってください";
+}
+function fmt_(v) { return String(+v.toFixed(2)); }
+function summary_(subject, data) {
+  return "■ " + subject + " さん\n" + ITEMS.map(it =>
+    it[1] + ": " + (data[it[0]] === undefined ? "未入力" : fmt_(data[it[0]]) + it[2])).join("\n");
+}
+function parseNum_(text) {
+  const t = String(text).normalize("NFKC").trim().replace(/(kg|cm|cc|ml|m|点|°|度)$/i, "").trim();
+  return /^-?\d+(\.\d+)?$/.test(t) ? parseFloat(t) : null;
+}
+
+function handle_(uid, text) {
+  text = String(text).trim();
+  if (text.normalize("NFKC").toLowerCase() === "id") return ["あなたのLINEユーザーID:\n" + uid];
+  if (text === "管理" || text === "管理画面") return [adminLink_(uid)];
+  if (!isStaff_(uid)) return handleSubject_(uid, text);   // スタッフ以外は、自分の結果だけ
+  if (["フォーム", "入力フォーム"].indexOf(text) >= 0) return [formUrl_(uid)];
+  const s = getSession_(uid) || { stage: "idle", subject: "", idx: 0, rid: 0 };
+
+  if (["開始", "はじめる", "新規"].indexOf(text) >= 0) {
+    s.stage = "name"; s.subject = ""; s.idx = 0; s.rid = 0; saveSession_(uid, s);
+    return ["測定を始めます。\n被験者のお名前を送ってください。"];
+  }
+  if (text === "中断" && (s.stage === "items" || s.stage === "name")) {
+    if (s.stage === "items") {
+      s.stage = "paused"; saveSession_(uid, s);
+      return [s.subject + "さんの入力済み分は保存されています。\n「続き」で再開、「開始」で別の測定を始められます。"];
+    }
+    delSession_(s); return ["中断しました。"];
+  }
+  if (text === "続き" && s.stage === "paused") {
+    s.stage = "items"; saveSession_(uid, s);
+    return [s.subject + "さんの続きです。\n" + prompt_(s.idx)];
+  }
+  if (s.stage === "idle" || s.stage === "paused") {
+    if (isSubjectCmd_(text)) return handleSubject_(uid, text);
+    if (text.indexOf("推移") === 0) return cmdTrend_(uid, text.slice(2));
+    if (text.indexOf("前回比") === 0) return cmdDiff_(uid, text.slice(3));
+    if (text === "名簿" || text === "履歴") { const n = knownSubjects_(); return [n.length ? "登録済み:\n" + n.join("\n") : "まだ記録がありません。"]; }
+    return ["「フォーム」: 全項目を一覧で入力するページ\n「開始」: LINEで1項目ずつ入力" + (s.stage === "paused" ? "\n「続き」: 中断した入力を再開" : "") +
+      "\n「推移 名前 項目」: 推移グラフ（例: 推移 山田太郎 握力右）\n「前回比 名前」: 前回との比較\n「名簿」: 登録済みの名前一覧\n「管理」: 管理画面（管理者のみ）\n※名前を省略すると、直近に入力した人になります。"];
+  }
+  if (s.stage === "name") {
+    s.subject = text; s.stage = "items"; s.idx = 0; s.rid = addRecord_(text, {}, "入力中"); saveSession_(uid, s);
+    return [text + " さんですね。\n「スキップ」「戻る」「確認」「中断」も使えます。\n\n" + prompt_(0)];
+  }
+  // 項目入力中
+  if (text === "戻る") { s.idx = Math.max(0, s.idx - 1); saveSession_(uid, s); return [prompt_(s.idx)]; }
+  if (text === "確認") return [summary_(s.subject, readData_(s.rid))];
+  const rec = sheet_(REC);
+  if (text === "スキップ") rec.getRange(s.rid, COL0 + s.idx).clearContent();
+  else {
+    const v = parseNum_(text);
+    if (v === null) return ["数値で入力してください（例: 32.5）。\n" + prompt_(s.idx)];
+    rec.getRange(s.rid, COL0 + s.idx).setValue(v);
+  }
+  s.idx++;
+  if (s.idx >= N) {
+    rec.getRange(s.rid, 4).setValue("完了");
+    const d = readData_(s.rid); delSession_(s);
+    return ["全項目の入力が完了し、記録しました。お疲れさまでした！\n\n" + summary_(s.subject, d)];
+  }
+  saveSession_(uid, s);
+  return [prompt_(s.idx)];
+}
+
+/* ---------- 推移・前回比 ---------- */
+function lastSubject_(uid) {
+  // 直近に入力された人（シートの最終行の被験者）
+  const r = allRecords_(); return r.length ? r[r.length - 1].subject : null;
+}
+function splitSubject_(args) {
+  const known = knownSubjects_();
+  if (args.length && known.indexOf(args[0]) >= 0) return [args[0], args.slice(1)];
+  return [lastSubject_(), args];
+}
+function words_(s) { return s.split(/[\s　]+/).filter(Boolean); }
+function cmdDiff_(uid, rest) { return diffFor_(splitSubject_(words_(rest))[0]); }
+function diffFor_(subj) {
+  const rows = subj ? allRecords_().filter(r => r.subject === subj && Object.keys(r.data).length) : [];
+  if (rows.length < 2) return ["比較には同じ名前で2回以上の測定が必要です。" + (subj ? "（" + subj + "さん: " + rows.length + "回）" : "")];
+  const a = rows[rows.length - 2], b = rows[rows.length - 1];
+  const out = ["■ " + subj + " さん 前回比\n" + a.at + " → " + b.at];
+  ITEMS.forEach(it => {
+    const k = it[0];
+    if (a.data[k] !== undefined && b.data[k] !== undefined) {
+      const d = b.data[k] - a.data[k];
+      out.push(it[1] + ": " + fmt_(a.data[k]) + " → " + fmt_(b.data[k]) + it[2] + " " + (d > 0 ? "▲" : d < 0 ? "▼" : "＝") + fmt_(Math.abs(d)));
+    }
+  });
+  return [out.join("\n")];
+}
+function normLabel_(t) { return String(t).normalize("NFKC").replace(/[：:\s　]/g, "").toLowerCase(); }
+function cmdTrend_(uid, rest) { const sp = splitSubject_(words_(rest)); return trendFor_(sp[0], sp[1], false); }
+function trendFor_(subj, q, forSelf) {
+  if (!subj) return ["まだ記録がありません。"];
+  if (!q.length) return ["項目名も送ってください。\n例: 推移 握力右 / 推移 山田太郎 肺活量"];
+  const nq = normLabel_(q.join(""));
+  let hits = ITEMS.filter(i => normLabel_(i[1]) === nq);
+  if (!hits.length) hits = ITEMS.filter(i => nq && normLabel_(i[1]).indexOf(nq) >= 0);
+  if (!hits.length) return ["その項目が見つかりません。項目名の一部で検索できます（例: 握力、SLR、立幅）。"];
+  if (hits.length > 1) return ["候補が複数あります。どれですか？\n" + hits.map(h => "・" + h[1]).join("\n")];
+  const key = hits[0][0], all = allRecords_();
+  const pts = all.filter(r => r.subject === subj && r.data[key] !== undefined).map(r => [r.at.slice(0, 10), r.data[key]]);
+  if (!pts.length) return [subj + "さんの「" + hits[0][1] + "」はまだ入力がありません。"];
+  // 本人向けは、5人以上いるときだけ全体平均を出す（少人数だと他人の値が分かってしまうため）
+  const allv = forSelf ? latestValues_(all, key, 5) : all.map(r => r.data[key]).filter(v => v !== undefined);
+  return [trendFlex_(subj, hits[0], pts, allv)];
+}
+function trendFlex_(subj, item, pts, allv) {
+  const label = item[1], unit = item[2], vals = pts.map(p => p[1]), mx = Math.max.apply(null, vals) || 1;
+  const rows = pts.slice(-8).map(p => ({
+    type: "box", layout: "horizontal", spacing: "sm", margin: "sm", contents: [
+      { type: "text", text: p[0].slice(5), size: "xs", flex: 2, color: "#666666", gravity: "center" },
+      { type: "box", layout: "vertical", flex: 5, justifyContent: "center", contents: [
+        { type: "box", layout: "vertical", width: Math.max(4, Math.round(Math.abs(p[1]) / Math.abs(mx) * 100)) + "%", height: "10px", backgroundColor: "#F6C90E", contents: [] }] },
+      { type: "text", text: fmt_(p[1]), size: "xs", flex: 2, align: "end" }] }));
+  const sum = a => a.reduce((x, y) => x + y, 0);
+  let info = "平均 " + fmt_(sum(vals) / vals.length) + " ／ 最高 " + fmt_(mx) + " ／ " + vals.length + "回";
+  if (vals.length >= 2) { const d = vals[vals.length - 1] - vals[vals.length - 2]; info += "\n前回比 " + (d > 0 ? "▲" : d < 0 ? "▼" : "＝") + fmt_(Math.abs(d)) + unit; }
+  if (allv.length >= 2) info += "\n全員平均 " + fmt_(sum(allv) / allv.length) + unit + "（" + allv.length + "件）";
+  return { alt: subj + "さんの" + label + "の推移", flex: { type: "bubble", body: { type: "box", layout: "vertical", contents: [
+    { type: "text", text: unit ? label + "（" + unit + "）" : label, weight: "bold", size: "lg" },
+    { type: "text", text: subj + " さん", size: "xs", color: "#888888" }].concat(rows, [
+    { type: "separator", margin: "md" },
+    { type: "text", text: info, size: "xs", wrap: true, margin: "md", color: "#444444" }]) } } };
+}
+
+/* ---------- 本人用（招待コードで登録 → 自分の結果だけ見られる） ---------- */
+function toStr_(v) { return v instanceof Date ? Utilities.formatDate(v, "Asia/Tokyo", "yyyy-MM-dd HH:mm") : String(v); }
+function isSubjectCmd_(text) {
+  return /^(本人登録|登録)(\s|$)/.test(text) || ["結果", "マイページ", "入力"].indexOf(text) >= 0;
+}
+// 1つのLINEに、複数の被験者を紐づけられる（保護者が、子ども全員の結果を見られる）
+function linksOf_(uid) {
+  const v = sheet_(LINK).getDataRange().getValues(), out = [];
+  for (let i = 1; i < v.length; i++) if (v[i][0] === uid && out.indexOf(String(v[i][1])) < 0) out.push(String(v[i][1]));
+  return out;
+}
+// 文章の中に出てくる被験者名を探す（名前が長い方を優先）
+function pickSubj_(subs, text) {
+  const n = normLabel_(text); let best = null;
+  subs.forEach(s => { const k = normLabel_(s); if (k && n.indexOf(k) >= 0 && (!best || k.length > normLabel_(best).length)) best = s; });
+  return best;
+}
+function latestValues_(all, key, minN) {
+  const m = {};
+  all.forEach(r => { if (r.data[key] !== undefined) m[r.subject] = r.data[key]; }); // 後の測定が上書き
+  const a = Object.keys(m).map(k => m[k]);
+  return a.length >= minN ? a : [];
+}
+// hours: 有効時間（省略時7日）／ reuse: 同じ被験者の有効なコードがあれば、それを返す
+function issueInvite_(subject, hours, reuse) {
+  const lock = LockService.getScriptLock(); lock.waitLock(20000);
+  try {
+    const sh = sheet_(INV), v = sh.getDataRange().getValues(), live = {}, nowS = now_();
+    v.slice(1).forEach(r => { if (!r[3]) live[String(r[0])] = 1; });
+    if (reuse) for (let i = v.length - 1; i >= 1; i--)
+      if (!v[i][3] && String(v[i][1]) === subject && toStr_(v[i][2]) >= nowS) return { code: String(v[i][0]), expires: toStr_(v[i][2]) };
+    let code; do { code = String(100000 + Math.floor(Math.random() * 900000)); } while (live[code]);
+    const exp = Utilities.formatDate(new Date(Date.now() + (hours || 168) * 3600000), "Asia/Tokyo", "yyyy-MM-dd HH:mm");
+    sh.appendRow([code, subject, exp, ""]);
+    return { code: code, expires: exp };
+  } finally { lock.releaseLock(); }
+}
+function subjectLinked_(subject) {
+  return sheet_(LINK).getDataRange().getValues().slice(1).some(r => String(r[1]) === subject);
+}
+// LINEで公式アカウントのトーク画面を開き、「本人登録 コード」を入力済みにするURL（QRコードにする）
+function inviteUrl_(code) {
+  const id = props_().getProperty("LINE_BOT_BASIC_ID");
+  return id ? "https://line.me/R/oaMessage/" + encodeURIComponent(id) + "/?" + encodeURIComponent("本人登録 " + code) : "";
+}
+function useInvite_(uid, code) {
+  const cache = CacheService.getScriptCache(), fk = "fail_" + uid, fails = Number(cache.get(fk) || 0);
+  if (fails >= 5) return { err: "試行回数が多すぎます。10分ほど待ってから、もう一度送ってください。" };
+  const lock = LockService.getScriptLock(); lock.waitLock(20000);
+  try {
+    const inv = sheet_(INV), v = inv.getDataRange().getValues(), nowS = now_();
+    for (let i = 1; i < v.length; i++) {
+      if (String(v[i][0]) === code && !v[i][3] && toStr_(v[i][2]) >= nowS) {
+        const subject = String(v[i][1]);
+        inv.getRange(i + 1, 4).setValue(nowS);
+        linkUser_(uid, subject, "QR・コード");
+        return { subject: subject };
+      }
+    }
+    cache.put(fk, String(fails + 1), 600);
+    return { err: "コードが正しくないか、期限が切れています。担当者に、新しいコードを発行してもらってください。" };
+  } finally { lock.releaseLock(); }
+}
+// （ロックは呼び出し側でかける）
+function linkUser_(uid, subject, how) {
+  const nowS = now_(), lk = sheet_(LINK), lv = lk.getDataRange().getValues();
+  let done = false;
+  for (let j = 1; j < lv.length; j++) if (lv[j][0] === uid && String(lv[j][1]) === subject) { lk.getRange(j + 1, 3).setValue(nowS); done = true; }
+  if (!done) lk.appendRow([uid, subject, nowS, how || ""]);
+  removeRequest_(uid);
+}
+function removeRequest_(uid) {
+  const sh = sheet_(REQ), v = sh.getDataRange().getValues();
+  for (let i = v.length - 1; i >= 1; i--) if (v[i][0] === uid) sh.deleteRow(i + 1);
+}
+function profileName_(uid) {
+  try {
+    const r = UrlFetchApp.fetch("https://api.line.me/v2/bot/profile/" + uid, {
+      headers: { Authorization: "Bearer " + props_().getProperty("LINE_CHANNEL_ACCESS_TOKEN") }, muteHttpExceptions: true });
+    return r.getResponseCode() === 200 ? String(JSON.parse(r.getContentText()).displayName || "") : "";
+  } catch (e) { return ""; }
+}
+function pushText_(uid, text) {
+  try {
+    UrlFetchApp.fetch("https://api.line.me/v2/bot/message/push", {
+      method: "post", contentType: "application/json", muteHttpExceptions: true,
+      headers: { Authorization: "Bearer " + props_().getProperty("LINE_CHANNEL_ACCESS_TOKEN") },
+      payload: JSON.stringify({ to: uid, messages: [{ type: "text", text: text }] }) });
+  } catch (e) { console.error(e); }
+}
+// 未登録の人が送ってきたら、送信者のLINE IDを申請一覧に残す（名乗った名前があれば一緒に）
+function noteRequest_(uid, claimed, msg) {
+  const lock = LockService.getScriptLock(); lock.waitLock(20000);
+  try {
+    const sh = sheet_(REQ), v = sh.getDataRange().getValues(), clean = x => String(x || "").replace(/[\u0000-\u001f]/g, " ").trim().slice(0, 40);
+    for (let i = 1; i < v.length; i++) if (v[i][0] === uid) {
+      sh.getRange(i + 1, 1, 1, 5).setValues([[uid, v[i][1] || profileName_(uid), claimed ? clean(claimed) : v[i][2], clean(msg), now_()]]);
+      return;
+    }
+    sh.appendRow([uid, profileName_(uid), clean(claimed), clean(msg), now_()]);
+  } finally { lock.releaseLock(); }
+}
+function resultFor_(subj) {
+  const rows = allRecords_().filter(r => r.subject === subj && Object.keys(r.data).length);
+  if (!rows.length) return [subj + "さんの測定結果は、まだありません。"];
+  const b = rows[rows.length - 1], a = rows.length > 1 ? rows[rows.length - 2] : null;
+  const out = ["■ " + subj + " さん 最新の結果\n" + b.at + (a ? "（前回 " + a.at.slice(0, 10) + " との差）" : "")];
+  ITEMS.forEach(it => {
+    const k = it[0]; if (b.data[k] === undefined) return;
+    let d = ""; if (a && a.data[k] !== undefined) { const x = b.data[k] - a.data[k]; d = " " + (x > 0 ? "▲" : x < 0 ? "▼" : "＝") + fmt_(Math.abs(x)); }
+    out.push(it[1] + ": " + fmt_(b.data[k]) + it[2] + d);
+  });
+  return [out.join("\n")];
+}
+function handleSubject_(uid, text) {
+  const t = String(text).normalize("NFKC").trim();
+  const m = t.match(/^(本人登録|登録)\s*(.*)$/);
+  const subs = linksOf_(uid);
+  const list = subs.map(x => "・" + x).join("\n");
+  if (m && /^\d{6}$/.test(m[2].trim())) {            // 招待コード（QRを読み取ると、これが送られる）
+    const r = useInvite_(uid, m[2].trim());
+    if (r.err) return [r.err];
+    const now = linksOf_(uid);
+    return [r.subject + "さんを登録しました。" + (now.length > 1 ? "\n登録中の方（" + now.length + "人）:\n" + now.map(x => "・" + x).join("\n") : "") +
+      "\n「結果」で最新の結果、「マイページ」で一覧と推移が見られます。\nお子さんが他にもいるときは、その分のQRも読み取ってください。"];
+  }
+  if (m) {                                             // 名前で申請 → スタッフが管理画面で確認
+    const name = m[2].trim();
+    if (!name) return ["お名前も送ってください。\n例: 本人登録 山田太郎"];
+    if (subs.indexOf(name) >= 0) return [name + "さんは、登録済みです。"];
+    noteRequest_(uid, name, t);
+    return ["「" + name.slice(0, 30) + "」さんとして登録を申請しました。\n担当者が確認すると、「結果」や「マイページ」で見られるようになります。"];
+  }
+  if (!subs.length && ["入力", "新規登録", "自分で入力"].indexOf(t) >= 0 && signupOn_())
+    return ["はじめての方は、こちらでお名前と測定結果を入力すると、登録されます。\n" + pageUrl_(uid, "self") + "\n（他の人に共有しないでください）"];
+  if (!subs.length) {
+    noteRequest_(uid, "", t);
+    return ["まだ登録されていません。\n次のどれかの形で送ってください。\n・入力（はじめての方は、お名前と結果を入力して登録できます）\n・測定のあとに出るQRコードを読み取る\n・本人登録 お名前（担当者が確認して登録します）\n・本人登録 123456（担当者から6桁のコードを受け取っている場合）"];
+  }
+  const multi = subs.length > 1;
+  const askWho = cmd => ["誰の結果ですか？ 名前も一緒に送ってください。\n例: " + cmd + " " + subs[0] + "\n\n登録中:\n" + list];
+  let mm;
+  if ((mm = t.match(/^(結果|自分|最新)(?:\s|$)(.*)$/))) {
+    if (!multi) return resultFor_(subs[0]).concat(["推移グラフや過去の結果は「マイページ」で見られます。"]);
+    const who = pickSubj_(subs, mm[2]);
+    if (who) return resultFor_(who);
+    if (subs.length > 5) return askWho("結果");
+    const out = []; subs.forEach(x => resultFor_(x).forEach(y => out.push(y)));
+    if (out.length < 5) out.push("「結果 名前」で1人分だけ見られます。推移や過去の結果は「マイページ」で。");
+    return out;
+  }
+  if (t === "入力" || t === "自分で入力") return ["自分の測定結果を入力するページはこちら（他の人に共有しないでください）\n" + pageUrl_(uid, "self") + (multi ? "\n開くと、入力する人を選べます。" : "")];
+  if (t === "マイページ" || t === "ページ") return ["マイページはこちら（他の人に共有しないでください）\n" + myUrl_(uid) + (multi ? "\n開くと、上の「見る人」で切り替えられます。" : "")];
+  if (t.indexOf("前回比") === 0) {
+    if (!multi) return diffFor_(subs[0]);
+    const who = pickSubj_(subs, t.slice(3));
+    return who ? diffFor_(who) : askWho("前回比");
+  }
+  if (t.indexOf("推移") === 0) {
+    const rest = t.slice(2);
+    if (!multi) return trendFor_(subs[0], words_(rest), true);
+    const who = pickSubj_(subs, rest);
+    if (!who) return askWho("推移");
+    const item = normLabel_(rest).replace(normLabel_(who), "");
+    return trendFor_(who, item ? [item] : [], true);
+  }
+  return [multi
+    ? "「入力」: 結果を自分で入力\n「結果」: 全員の最新の結果\n「結果 名前」: 1人分の結果\n「マイページ」: 過去の結果と推移\n「前回比 名前」: 前回との差\n「推移 名前 握力右」: 項目ごとの推移"
+    : "「入力」: 結果を自分で入力\n「結果」: 最新の結果\n「マイページ」: 過去の結果と推移\n「前回比」: 前回との差\n「推移 握力右」: 項目ごとの推移"];
+}
+// マイページ用データ（本人の分だけ返す。全体の値は、5人以上いるときの集計のみ）
+function apiMy(t, who) {
+  const uid = verify_(t), subs = linksOf_(uid);
+  if (!subs.length) throw new Error("まだ登録されていません。測定のあとに出るQRコードを読み取るか、LINEで「本人登録 123456」の形で、担当者から受け取ったコードを送ってください。");
+  const subj = who && subs.indexOf(String(who)) >= 0 ? String(who) : subs[0];
+  const all = allRecords_(), mine = all.filter(r => r.subject === subj && Object.keys(r.data).length);
+  const agg = {};
+  ITEMS.forEach(it => {
+    const vals = latestValues_(all, it[0], 5); if (!vals.length) return;
+    agg[it[0]] = { n: vals.length, mean: vals.reduce((x, y) => x + y, 0) / vals.length };
+  });
+  return { subject: subj, subjects: subs, selfUrl: pageUrl_(uid, "self"), items: ITEMS, records: mine.map(r => ({ at: r.at, data: r.data })), agg: agg };
+}
+
+
+/* ---------- 管理画面: 記録の修正・削除・名前の変更 ---------- */
+function recRow_(id) {
+  const v = sheet_(REC).getRange(1, 1, Math.max(1, sheet_(REC).getLastRow()), 3).getValues();
+  for (let i = 1; i < v.length; i++) if (String(v[i][0]) === String(id) && v[i][2] !== "") return i + 1;   // 削除済みの行は対象外
+  throw new Error("この記録が見つかりません。画面を読み込み直してください。");
+}
+function cleanName_(x) {
+  const n = String(x || "").trim();
+  if (!n || n.length > 50 || /[\u0000-\u001f<>&"]/.test(n)) throw new Error("お名前を入力してください（50文字まで）。");
+  return n;
+}
+function apiAdminRecordUpdate(key, id, patch) {
+  checkAdmin_(key);
+  const subject = cleanName_(patch && patch.subject), at = String((patch && patch.at) || "");
+  if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(at)) throw new Error("測定日時は「2026-12-07 14:30」の形で入力してください。");
+  const c = clean_({ subject: subject, data: (patch && patch.data) || {} }), cnt = Object.keys(c.data).length;
+  if (!cnt) throw new Error("1つ以上の項目が必要です。記録をなくすときは「削除」を使ってください。");
+  const lock = LockService.getScriptLock(); lock.waitLock(20000);
+  try {
+    const sh = sheet_(REC), row = recRow_(id), orig = String(sh.getRange(row, 4).getValue());
+    const suf = [orig.indexOf("本人入力") >= 0 ? "本人入力" : "", "修正済み"].filter(Boolean).join("・");
+    const vals = [at, subject, (cnt === N ? "完了" : "一部未入力") + "（" + suf + "）"].concat(ITEMS.map(i => c.data[i[0]] === undefined ? "" : c.data[i[0]]));
+    sh.getRange(row, 2, 1, vals.length).setValues([vals]);
+  } finally { lock.releaseLock(); }
+  return { ok: true };
+}
+// 削除した記録は「削除済み」シートに残す（元に戻したいときは、そこから行を戻せます）
+function apiAdminRecordDelete(key, id) {
+  checkAdmin_(key);
+  const lock = LockService.getScriptLock(); lock.waitLock(20000);
+  try {
+    const sh = sheet_(REC), row = recRow_(id), width = sh.getLastColumn();
+    const orig = sh.getRange(row, 1, 1, width).getValues()[0];
+    const ss = ss_(); let dl = ss.getSheetByName(DEL);
+    if (!dl) { dl = ss.insertSheet(DEL); dl.getRange(1, 1).setValue("削除日時（以降は、削除した行の中身）"); dl.getRange("C:D").setNumberFormat("@"); }
+    dl.appendRow([now_()].concat(orig));
+    sh.getRange(row, 2, 1, width - 1).clearContent();
+  } finally { lock.releaseLock(); }
+  return { ok: true };
+}
+// 名前を変更（merge=true なら、すでにある名前に統合する）
+function apiAdminRename(key, from, to, merge) {
+  checkAdmin_(key);
+  from = String(from || ""); to = cleanName_(to);
+  if (!from) throw new Error("変更する人を選んでください。");
+  if (to === from) throw new Error("名前が変わっていません。");
+  if (normLabel_(to) !== normLabel_(from) && nameTaken_(to) && !merge) throw new Error("EXISTS");
+  const lock = LockService.getScriptLock(); lock.waitLock(20000);
+  let n = 0;
+  try {
+    const swap = (sh, col) => {
+      const last = sh.getLastRow(); if (last < 2) return;
+      const rg = sh.getRange(2, col, last - 1, 1), v = rg.getValues();
+      v.forEach(r => { if (String(r[0]) === from) { r[0] = to; n++; } });
+      rg.setValues(v);
+    };
+    swap(sheet_(REC), 3); swap(sheet_(LINK), 2); swap(sheet_(INV), 2);
+  } finally { lock.releaseLock(); }
+  return { ok: true, n: n };
+}
+
+/* ---------- 管理画面: 本人リンク ---------- */
+function apiAdminIssue(key, subject) {
+  checkAdmin_(key);
+  subject = String(subject || "").trim();
+  if (!subject) throw new Error("被験者を選んでください");
+  return issueInvite_(subject);
+}
+function apiAdminLinks(key) {
+  checkAdmin_(key);
+  const nowS = now_();
+  const links = sheet_(LINK).getDataRange().getValues().slice(1).filter(r => r[0]).map(r => ({
+    uid: String(r[0]), mask: String(r[0]).slice(0, 5) + "…" + String(r[0]).slice(-4), subject: String(r[1]), at: toStr_(r[2]), how: String(r[3] || "") }));
+  const invites = sheet_(INV).getDataRange().getValues().slice(1).filter(r => r[0] && !r[3] && toStr_(r[2]) >= nowS).map(r => ({
+    code: String(r[0]), subject: String(r[1]), expires: toStr_(r[2]) }));
+  const requests = sheet_(REQ).getDataRange().getValues().slice(1).filter(r => r[0]).map(r => ({
+    uid: String(r[0]), mask: String(r[0]).slice(0, 5) + "…" + String(r[0]).slice(-4), name: String(r[1]), claimed: String(r[2]), msg: String(r[3]), at: toStr_(r[4]) }));
+  return { links: links, invites: invites, requests: requests };
+}
+function apiAdminApprove(key, uid, subject) {
+  checkAdmin_(key);
+  subject = String(subject || "").trim();
+  if (!uid || !subject) throw new Error("被験者を選んでください");
+  const lock = LockService.getScriptLock(); lock.waitLock(20000);
+  try { linkUser_(uid, subject, "承認"); } finally { lock.releaseLock(); }
+  pushText_(uid, subject + "さんとして登録しました。\n「結果」で最新の結果、「マイページ」で一覧と推移が見られます。");
+  return { ok: true };
+}
+function apiAdminReject(key, uid) {
+  checkAdmin_(key);
+  const lock = LockService.getScriptLock(); lock.waitLock(20000);
+  try { removeRequest_(uid); } finally { lock.releaseLock(); }
+  return { ok: true };
+}
+function apiAdminUnlink(key, uid, subject) {
+  checkAdmin_(key);
+  subject = String(subject || "");
+  const lock = LockService.getScriptLock(); lock.waitLock(20000);
+  try {
+    const sh = sheet_(LINK), v = sh.getDataRange().getValues();
+    for (let i = v.length - 1; i >= 1; i--) if (v[i][0] === uid && (!subject || String(v[i][1]) === subject)) sh.deleteRow(i + 1);
+  } finally { lock.releaseLock(); }
+  return { ok: true };
+}
