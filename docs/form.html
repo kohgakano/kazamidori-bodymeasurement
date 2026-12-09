@@ -26,6 +26,7 @@ main{max-width:520px;margin:auto;padding:0 16px}
 /* 被験者 */
 .who{padding:20px 0 4px}.who label{font-size:12px;color:var(--sub)}
 .who input{display:block;width:100%;font:700 24px/1.3 inherit;font-family:inherit;border:0;border-bottom:3px solid var(--ink);border-radius:0;padding:4px 0 6px;background:transparent}
+.one{font:700 22px/1.4 inherit;font-family:inherit;padding:2px 0 6px;border-bottom:3px solid var(--ink)}.one a{font:400 13px inherit;font-family:inherit;color:var(--sub);margin-left:8px}
 .who [hidden]{display:none!important}.who select{display:block;width:100%;font:700 24px/1.3 inherit;font-family:inherit;border:0;border-bottom:3px solid var(--ink);border-radius:0;padding:4px 0 6px;background:transparent}.who input:focus{outline:none;background:#FFFBE0}
 /* グループ */
 section{margin-top:30px}
@@ -61,7 +62,7 @@ dialog h3{margin:0 0 10px;font-size:18px}
 </style></head><body>
 <header><div class="top"><div class="cnt"><span id="n">0</span><small id="tot"></small></div><div id="st">読み込み中</div></div><div class="tape" id="tape"></div></header>
 <main>
-<div class="who"><label for="subject" id="wl">被験者名</label><input id="subject" list="names" placeholder="例: 山田太郎" autocomplete="off"><datalist id="names"></datalist><select id="subSel" hidden></select></div>
+<div class="who"><label for="subject" id="wl">被験者名</label><input id="subject" list="names" placeholder="例: 山田太郎" autocomplete="off"><datalist id="names"></datalist><select id="subSel" hidden></select><div id="one" class="one" hidden><b id="oneN"></b>さんの測定 <a id="oneA" href="#">別の人を登録する</a></div></div>
 <div class="who" id="affBox" hidden><label for="aff">所属</label><select id="aff"><option value="">（なし）</option></select></div>
 <div id="groups"></div>
 </main>
@@ -82,8 +83,11 @@ const GROUPS=[["身長",[["height","身長",1]]],
 ["プランク・ぶら下がり",[["plank","プランク"],["burasagari","ぶら下がり"]]]];
 const $=id=>document.getElementById(id),U=Object.fromEntries(ITEMS.map(i=>[i[0],i[2]]));
 let state={subject:"",data:{},aff:""},AFFMAP={},lastSubj="",timer=null,saved="",note="",done=false;
-let NAMES=[],SIGN=false,CREATED=false;
+let NAMES=[],SIGN=false,CREATED=false,AFFON=false;
 function selfUi(){const s=$("subSel"),multi=NAMES.length>0,inList=NAMES.indexOf(state.subject)>=0,asNew=!multi||(!inList&&SIGN&&state.subject!==undefined&&s.dataset.new==="1");
+ const known=AFFMAP[state.subject]!==undefined;if(known)state.aff=AFFMAP[state.subject]||"";
+ $("aff").value=state.aff||"";$("aff").disabled=true;$("affBox").hidden=!(AFFON&&known&&!asNew);   // 登録ずみの人は、名前と所属を入れた状態で出す（所属は名簿のもの）
+ $("one").hidden=true;$("wl").hidden=false;
  s.hidden=!multi;$("subject").hidden=multi&&!asNew;$("wl").textContent=multi?"入力する人":"お名前（はじめての方は、登録するお名前）";
  if(multi)s.value=asNew?"__new__":(inList?state.subject:NAMES[0])}
 function setNames(a){if(SELF){NAMES=a||[];const s=$("subSel");s.innerHTML=NAMES.map(n=>`<option>${n.replace(/[<&]/g,"")}</option>`).join("")+(SIGN&&NAMES.length?'<option value="__new__">＋ 別の人を登録する</option>':"");
@@ -92,10 +96,11 @@ function setNames(a){if(SELF){NAMES=a||[];const s=$("subSel");s.innerHTML=NAMES.
   s.onchange=()=>{const v=s.value;if(v==="__new__"){s.dataset.new="1";state.subject="";$("subject").value=""}else{s.dataset.new="";state.subject=v;$("subject").value=v}staffUi();changed();if(v==="__new__")$("subject").focus()};
   staffUi()}
 // スタッフ: 名簿から選ぶ。名簿にいない人だけ、名前を入力する
-function staffUi(){const s=$("subSel");if(!NAMES.length){s.hidden=true;$("subject").hidden=false;return}
+function staffUi(){const s=$("subSel"),affOn=()=>{$("affBox").hidden=!AFFON;$("aff").disabled=false};
+ if(!NAMES.length){s.hidden=true;$("subject").hidden=false;affOn();return}
  const inList=NAMES.indexOf(state.subject)>=0,asNew=!inList&&(s.dataset.new==="1"||!!state.subject);
  s.hidden=false;$("subject").hidden=!asNew;$("wl").textContent="被験者";$("subject").placeholder="新しく登録する人の名前";
- s.value=asNew?"__new__":(inList?state.subject:"")}
+ s.value=asNew?"__new__":(inList?state.subject:"");affOn()}
 function fatal(m){document.body.innerHTML='<div class="ok"><h1>開けません</h1><p>'+String(m).replace(/[<&]/g,"")+"</p></div>"}
 $("tot").textContent="/"+ITEMS.length;
 ITEMS.forEach((_,i)=>{const t=document.createElement("i");if((i+1)%5===0){t.className="m5";t.dataset.n=i+1}$("tape").appendChild(t)});
@@ -133,7 +138,7 @@ $("send").onclick=()=>{if(!state.subject.trim()){note=NAMES.length?"被験者を
 $("back").onclick=()=>{$("dlg").close();$("c_"+missing()[0][0]).scrollIntoView({block:"center",behavior:"smooth"})};
 $("force").onclick=()=>{$("force").disabled=true;$("dlg").close();post();setTimeout(()=>{const x=$("force");if(x)x.disabled=false},800)};
 const regUrl=()=>"register.html"+(B.t?"?t="+encodeURIComponent(B.t):"");
-function init(srv){SIGN=!!(srv&&srv.signup);if(SELF&&srv&&!(srv.names||[]).length&&srv.signup){location.replace(regUrl());return}const affs=(srv&&srv.affs)||[];AFFMAP=(srv&&srv.affMap)||{};$("aff").innerHTML='<option value="">（なし）</option>'+affs.map(a=>`<option>${a.replace(/[<&]/g,"")}</option>`).join("");$("affBox").hidden=!affs.length;setNames(srv&&srv.names);let loc=null;try{loc=JSON.parse(localStorage.getItem(LS)||"null")}catch(e){}
+function init(srv){SIGN=!!(srv&&srv.signup);if(SELF&&srv&&!(srv.names||[]).length&&srv.signup){location.replace(regUrl());return}const affs=(srv&&srv.affs)||[];AFFMAP=(srv&&srv.affMap)||{};$("aff").innerHTML='<option value="">（なし）</option>'+affs.map(a=>`<option>${a.replace(/[<&]/g,"")}</option>`).join("");AFFON=affs.length>0;setNames(srv&&srv.names);let loc=null;try{loc=JSON.parse(localStorage.getItem(LS)||"null")}catch(e){}
  const n=s=>s?Object.keys(s.data||{}).length:-1;state=(n(loc)>n(srv)?loc:srv)||state;state.data=state.data||{};state.aff=state.aff||"";if(SELF){const nm=(srv&&srv.names)||[];if(nm.length&&!state.subject)state.subject=nm[0]}saved=srv&&n(srv)>0?"済":"";lastSubj=state.subject;if(!state.aff&&AFFMAP[state.subject])state.aff=AFFMAP[state.subject];render();if(!saved)$("st").textContent="自動で下書き保存"}
 function start(){google.script.run.withSuccessHandler(init).withFailureHandler(e=>{const m=(e&&e.message||"").replace(/^Error: /,"");if(/スタッフ|無効|認証|登録/.test(m))fatal(m);else init(null)})[API[0]](T)}
 if(T)start();
