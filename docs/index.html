@@ -21,7 +21,7 @@
   try {
     var st = new URLSearchParams(location.search).get("liff.state");
     if (!st) return;
-    var m = String(st).match(/^\/?((?:form|me|admin|index)\.html)((?:\?[^#]*)?)$/);
+    var m = String(st).match(/^\/?((?:form|me|admin|register|index)\.html)((?:\?[^#]*)?)$/);
     if (!m) return;
     document.documentElement.style.visibility = "hidden";
     location.replace(m[1] + m[2] + location.hash);
