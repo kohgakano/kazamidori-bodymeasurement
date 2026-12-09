@@ -69,24 +69,33 @@ dialog h3{margin:0 0 10px;font-size:18px}
 <dialog id="dlg"><h3 id="dmsg"></h3><div class="tags" id="dlist"></div><div class="row"><button class="ghost" id="back">入力に戻る</button><button class="go" id="force">未入力のまま送信</button></div></dialog>
 <script>
 const Q=new URLSearchParams(location.search),B={t:Q.get("t")||"",liff:(window.CFG&&CFG.LIFF_ID)||"",mode:Q.get("mode")||""},ITEMS=ZENSHIN_ITEMS,SELF=B.mode==="self",LS=(SELF?"zenshin_self_":"zenshin_draft_")+(B.t?B.t.slice(0,12):"liff"),API=SELF?["apiSelfDraftGet","apiSelfDraftSave","apiSelfSubmit"]:["apiDraftGet","apiDraftSave","apiSubmit"];let T=B.t||"";
+const NEG=new Set(["ffd"]);   // マイナスの値も入る項目（スマホの数字キーに「-」が出るよう、inputmodeを付けない）
 const GROUPS=[["身長",[["height","身長",1]]],
 ["握力",[["grip_r","右"],["grip_l","左"]]],
 ["ピンチ圧",[["pinch_12","1-2"],["pinch_13","1-3"],["pinch_123","1-2-3"],["pinch_hasami","挟み"]]],
 ["柔軟性",[["ffd","FFD",1],["ktw_r","KTW 右"],["ktw_l","KTW 左"],["slr_r","SLR 右"],["slr_l","SLR 左"],["hbd_r","HBD 右"],["hbd_l","HBD 左"]]],
 ["肺活量・BOBO",[["vc","肺活量"],["bobo","BOBO"]]],
 ["筋出力",[["muscle_r","右もも"],["muscle_l","左もも"]]],
-["開脚",[["kaikyaku","開脚",1],["migiwari","右割"],["hidariwari","左割"],["w","w"],["agura","あぐら"]]],
+["開脚",[["kaikyaku","開脚",1],["migiwari","右割"],["hidariwari","左割"],["w","w"],["agura_r","あぐら 右"],["agura_l","あぐら 左"]]],
 ["立幅",[["tachihaba_both","両足",1],["tachihaba_r","右足"],["tachihaba_l","左足"]]],
-["跳躍",[["chouyaku","跳躍"],["yubitaka","指高"],["jump","ジャンプ"],["joso","助走"],["hannou","反応力",1]]],
-["プランク",[["plank","プランク",1]]]];
+["跳躍",[["yubitaka","指高"],["jump","ジャンプ"],["joso","助走"],["hannou","反応力",1]]],
+["プランク・ぶら下がり",[["plank","プランク"],["burasagari","ぶら下がり"]]]];
 const $=id=>document.getElementById(id),U=Object.fromEntries(ITEMS.map(i=>[i[0],i[2]]));
 let state={subject:"",data:{},aff:""},AFFMAP={},lastSubj="",timer=null,saved="",note="",done=false;
 let NAMES=[],SIGN=false,CREATED=false;
 function selfUi(){const s=$("subSel"),multi=NAMES.length>0,inList=NAMES.indexOf(state.subject)>=0,asNew=!multi||(!inList&&SIGN&&state.subject!==undefined&&s.dataset.new==="1");
  s.hidden=!multi;$("subject").hidden=multi&&!asNew;$("wl").textContent=multi?"入力する人":"お名前（はじめての方は、登録するお名前）";
  if(multi)s.value=asNew?"__new__":(inList?state.subject:NAMES[0])}
-function setNames(a){if(SELF){NAMES=a||[];const s=$("subSel");s.innerHTML=NAMES.map(n=>`<option>${n.replace(/[<&]/g,"")}</option>`).join("")+(SIGN&&NAMES.length?'<option value="__new__">＋ 新しく登録する</option>':"");
-  s.onchange=()=>{if(s.value==="__new__"){s.dataset.new="1";state.subject="";$("subject").value=""}else{s.dataset.new="";state.subject=s.value}selfUi();changed()};selfUi();return}$("names").innerHTML="";(a||[]).forEach(n=>{const o=document.createElement("option");o.value=n;$("names").appendChild(o)})}
+function setNames(a){if(SELF){NAMES=a||[];const s=$("subSel");s.innerHTML=NAMES.map(n=>`<option>${n.replace(/[<&]/g,"")}</option>`).join("")+(SIGN&&NAMES.length?'<option value="__new__">＋ 別の人を登録する</option>':"");
+  s.onchange=()=>{if(s.value==="__new__"){location.href=regUrl();return}s.dataset.new="";state.subject=s.value;selfUi();changed()};selfUi();return}NAMES=a||[];const s=$("subSel");
+  s.innerHTML='<option value="">選んでください</option>'+NAMES.map(n=>`<option>${n.replace(/[<&]/g,"")}</option>`).join("")+'<option value="__new__">＋ 新しく登録する</option>';
+  s.onchange=()=>{const v=s.value;if(v==="__new__"){s.dataset.new="1";state.subject="";$("subject").value=""}else{s.dataset.new="";state.subject=v;$("subject").value=v}staffUi();changed();if(v==="__new__")$("subject").focus()};
+  staffUi()}
+// スタッフ: 名簿から選ぶ。名簿にいない人だけ、名前を入力する
+function staffUi(){const s=$("subSel");if(!NAMES.length){s.hidden=true;$("subject").hidden=false;return}
+ const inList=NAMES.indexOf(state.subject)>=0,asNew=!inList&&(s.dataset.new==="1"||!!state.subject);
+ s.hidden=false;$("subject").hidden=!asNew;$("wl").textContent="被験者";$("subject").placeholder="新しく登録する人の名前";
+ s.value=asNew?"__new__":(inList?state.subject:"")}
 function fatal(m){document.body.innerHTML='<div class="ok"><h1>開けません</h1><p>'+String(m).replace(/[<&]/g,"")+"</p></div>"}
 $("tot").textContent="/"+ITEMS.length;
 ITEMS.forEach((_,i)=>{const t=document.createElement("i");if((i+1)%5===0){t.className="m5";t.dataset.n=i+1}$("tape").appendChild(t)});
@@ -94,7 +103,7 @@ const ticks=[...$("tape").children],gh=[];
 GROUPS.forEach(([title,cells])=>{const s=document.createElement("section"),h=document.createElement("h2"),c=document.createElement("span"),g=document.createElement("div");
  h.textContent=title;h.appendChild(c);g.className="grid";s.append(h,g);$("groups").appendChild(s);gh.push([c,cells.map(x=>x[0])]);
  cells.forEach(([k,lb,w])=>{const l=document.createElement("label");l.className="cell"+(w?" w2":"");l.id="c_"+k;
-  l.innerHTML=`<span class="lb">${lb}</span><span class="fld"><input id="i_${k}" type="number" inputmode="decimal" step="any" placeholder="–"><span class="u">${U[k]||""}</span></span>`;
+  l.innerHTML=`<span class="lb">${lb}</span><span class="fld"><input id="i_${k}" type="number" ${NEG.has(k)?"":'inputmode="decimal"'} step="any" placeholder="–"><span class="u">${U[k]||""}</span></span>`;
   g.appendChild(l);$("i_"+k).addEventListener("input",e=>{const v=e.target.value;if(v==="")delete state.data[k];else state.data[k]=parseFloat(v);l.classList.remove("missing");note="";changed()})})});
 $("aff").addEventListener("change",e=>{state.aff=e.target.value;changed()});
 $("subject").addEventListener("input",e=>{state.subject=e.target.value;changed()});
@@ -102,7 +111,7 @@ const has=k=>state.data[k]!==undefined&&!isNaN(state.data[k]);
 function paint(){if(done)return;let n=0;ITEMS.forEach(([k],i)=>{const on=has(k);if(on)n++;ticks[i].classList.toggle("on",on);$("c_"+k).classList.toggle("has",on)});
  $("n").textContent=n;gh.forEach(([c,ks])=>{const d=ks.filter(has).length;c.textContent=d+"/"+ks.length;c.classList.toggle("done",d===ks.length)});
  $("st").textContent=note||(saved?"保存済み "+(saved==="済"?"":saved):"")}
-function render(){$("subject").value=state.subject||"";$("aff").value=state.aff||"";if(SELF){const s=$("subSel");if(NAMES.indexOf(state.subject)<0&&state.subject)s.dataset.new="1";selfUi()}ITEMS.forEach(([k])=>{$("i_"+k).value=has(k)?state.data[k]:""});paint()}
+function render(){$("subject").value=state.subject||"";$("aff").value=state.aff||"";if(SELF){const s=$("subSel");if(NAMES.indexOf(state.subject)<0&&state.subject)s.dataset.new="1";selfUi()}else staffUi();ITEMS.forEach(([k])=>{$("i_"+k).value=has(k)?state.data[k]:""});paint()}
 function changed(){if(state.subject!==lastSubj){lastSubj=state.subject;if(AFFMAP[state.subject]!==undefined){state.aff=AFFMAP[state.subject]||"";$("aff").value=state.aff}}try{localStorage.setItem(LS,JSON.stringify(state))}catch(e){}saved="";$("st").textContent="保存中";paint();$("st").textContent=note||"保存中";clearTimeout(timer);timer=setTimeout(save,600)}
 function save(){if(done)return;google.script.run.withSuccessHandler(()=>{saved=new Date().toTimeString().slice(0,5);paint()})[API[1]](T,state)}
 const missing=()=>ITEMS.filter(([k])=>!has(k));
@@ -114,15 +123,17 @@ function finish(nm,n,inv){let q="";if(SELF)q=(CREATED?"<p>登録しました。�
   q=inv.linked?`<details class="inv min"><summary>登録済みです。保護者を追加するとき（QRを表示）</summary>${body}</details>`:`<div class="inv">${body}</div>`}
  document.body.innerHTML=`<div class="ok"><h1>送信しました</h1><p>${nm.replace(/[<&]/g,"")}さんの記録を保存しました（${n}/${ITEMS.length}項目）。</p>${q}<button class="go" style="width:100%" onclick="location.reload()">続けて入力する</button></div>`;
  const cl=document.getElementById("cl");if(cl)cl.onclick=()=>{const t=document.createElement("textarea");t.value=inv.url;document.body.appendChild(t);t.select();try{document.execCommand("copy");cl.textContent="コピーしました"}catch(e){}t.remove()}}
-function post(){done=true;clearTimeout(timer);const n=Object.keys(state.data).length,nm=state.subject.trim();
+let SENDING=false;const RID=Math.random().toString(36).slice(2)+Date.now().toString(36);
+function post(){if(SENDING)return;SENDING=true;$("send").disabled=true;done=true;clearTimeout(timer);const n=Object.keys(state.data).length,nm=state.subject.trim();
  google.script.run.withSuccessHandler(r=>{try{localStorage.removeItem(LS)}catch(e){}CREATED=!!(r&&r.created);finish(nm,n,r&&r.invite)})
- .withFailureHandler(e=>{done=false;note=(e&&e.message||"送信に失敗しました").replace(/^Error: /,"");paint()})[API[2]](T,state)}
-$("send").onclick=()=>{if(!state.subject.trim()){note="被験者名を入力してください";paint();window.scrollTo({top:0,behavior:"smooth"});$("subject").focus();return}
+ .withFailureHandler(e=>{SENDING=false;$("send").disabled=false;done=false;note=(e&&e.message||"送信に失敗しました").replace(/^Error: /,"");paint()})[API[2]](T,Object.assign({},state,{rid:RID}))}
+$("send").onclick=()=>{if(!state.subject.trim()){note=NAMES.length?"被験者を選んでください":"被験者名を入力してください";paint();window.scrollTo({top:0,behavior:"smooth"});($("subject").hidden?$("subSel"):$("subject")).focus();return}
  mark();const m=missing();if(!m.length){post();return}
  $("dmsg").textContent="未入力が"+m.length+"件あります";$("dlist").innerHTML=m.map(x=>"<b>"+x[1]+"</b>").join("");$("dlg").showModal()};
 $("back").onclick=()=>{$("dlg").close();$("c_"+missing()[0][0]).scrollIntoView({block:"center",behavior:"smooth"})};
-$("force").onclick=()=>{$("dlg").close();post()};
-function init(srv){SIGN=!!(srv&&srv.signup);const affs=(srv&&srv.affs)||[];AFFMAP=(srv&&srv.affMap)||{};$("aff").innerHTML='<option value="">（なし）</option>'+affs.map(a=>`<option>${a.replace(/[<&]/g,"")}</option>`).join("");$("affBox").hidden=!affs.length;setNames(srv&&srv.names);let loc=null;try{loc=JSON.parse(localStorage.getItem(LS)||"null")}catch(e){}
+$("force").onclick=()=>{$("force").disabled=true;$("dlg").close();post();setTimeout(()=>{const x=$("force");if(x)x.disabled=false},800)};
+const regUrl=()=>"register.html"+(B.t?"?t="+encodeURIComponent(B.t):"");
+function init(srv){SIGN=!!(srv&&srv.signup);if(SELF&&srv&&!(srv.names||[]).length&&srv.signup){location.replace(regUrl());return}const affs=(srv&&srv.affs)||[];AFFMAP=(srv&&srv.affMap)||{};$("aff").innerHTML='<option value="">（なし）</option>'+affs.map(a=>`<option>${a.replace(/[<&]/g,"")}</option>`).join("");$("affBox").hidden=!affs.length;setNames(srv&&srv.names);let loc=null;try{loc=JSON.parse(localStorage.getItem(LS)||"null")}catch(e){}
  const n=s=>s?Object.keys(s.data||{}).length:-1;state=(n(loc)>n(srv)?loc:srv)||state;state.data=state.data||{};state.aff=state.aff||"";if(SELF){const nm=(srv&&srv.names)||[];if(nm.length&&!state.subject)state.subject=nm[0]}saved=srv&&n(srv)>0?"済":"";lastSubj=state.subject;if(!state.aff&&AFFMAP[state.subject])state.aff=AFFMAP[state.subject];render();if(!saved)$("st").textContent="自動で下書き保存"}
 function start(){google.script.run.withSuccessHandler(init).withFailureHandler(e=>{const m=(e&&e.message||"").replace(/^Error: /,"");if(/スタッフ|無効|認証|登録/.test(m))fatal(m);else init(null)})[API[0]](T)}
 if(T)start();

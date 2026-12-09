@@ -1,0 +1,75 @@
+<!doctype html><html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>全身測定 登録</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=BIZ+UDPGothic:wght@400;700&family=Barlow+Condensed:wght@500;600&display=swap" rel="stylesheet">
+<meta name="robots" content="noindex">
+<script src="config.js"></script><script src="api.js"></script>
+<script>if(window.CFG&&CFG.LIFF_ID)document.write('<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"><\/script>')</script>
+<style>
+:root{--ink:#15181C;--tape:#F6C90E;--mark:#FBEDA6;--rule:#C9CED3;--sub:#5B636B;--num:"Barlow Condensed","Arial Narrow","Hiragino Sans",sans-serif}
+*{box-sizing:border-box}
+body{margin:0;background:#fff;color:var(--ink);font-family:"BIZ UDPGothic","Hiragino Sans","Yu Gothic",sans-serif;-webkit-text-size-adjust:100%}
+header{background:var(--tape);border-bottom:2px solid var(--ink);padding:14px 16px 0}
+header div{max-width:520px;margin:auto}
+header h1{margin:0;font-size:22px;letter-spacing:.04em}
+.tape{display:flex;height:22px;margin-top:8px}.tape i{flex:1;position:relative}
+.tape i::before{content:"";position:absolute;left:50%;top:0;width:2px;height:9px;background:var(--ink);opacity:.35}
+.tape i:nth-child(5n)::before{height:15px;opacity:.7}
+main{max-width:520px;margin:auto;padding:18px 16px 60px}
+.lead{margin:0 0 6px;line-height:1.7}
+.have{background:var(--mark);padding:10px 12px;border-radius:4px;margin:12px 0 4px;line-height:1.7}
+.f{padding:18px 0 0}.f label{font-size:12px;color:var(--sub);display:block}
+.f input,.f select{display:block;width:100%;font:700 22px/1.3 inherit;font-family:inherit;border:0;border-bottom:3px solid var(--ink);border-radius:0;padding:4px 0 6px;background:transparent}
+.f input:focus,.f select:focus{outline:none;background:var(--mark)}
+.f small{display:block;margin-top:4px;color:var(--sub);font-size:12px}
+.agree{display:flex;gap:10px;align-items:flex-start;margin:22px 0 4px;line-height:1.6;font-size:14px}
+.agree input{width:22px;height:22px;margin-top:2px;flex:none;accent-color:var(--ink)}
+.err{min-height:22px;margin:10px 0 0;color:#B3261E;font-weight:700}
+button.go{width:100%;height:54px;border:0;border-radius:6px;background:var(--ink);color:var(--tape);font:700 18px inherit;font-family:inherit}
+button.go:disabled{opacity:.45}
+a.btn,button.ghost{display:block;width:100%;margin-top:12px;padding:15px;border:2px solid var(--ink);border-radius:6px;background:#fff;color:var(--ink);text-align:center;font:700 17px inherit;font-family:inherit;text-decoration:none}
+a.btn.pri{background:var(--ink);color:var(--tape)}
+.ok h2{margin:6px 0 8px;font-size:24px}
+:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
+</style></head><body>
+<header><div><h1>全身測定 登録</h1><div class="tape" id="tape"></div></div></header>
+<main id="m"><p class="lead">読み込み中…</p></main>
+<script>
+const $=id=>document.getElementById(id),Q=new URLSearchParams(location.search),B={t:Q.get("t")||"",liff:(window.CFG&&CFG.LIFF_ID)||""};
+for(let i=0;i<30;i++)$("tape").appendChild(document.createElement("i"));
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const RID=()=>Math.random().toString(36).slice(2)+Date.now().toString(36);
+let T=B.t,rid=RID(),busy=false,affs=[];
+const sfx=()=>B.t?"?t="+encodeURIComponent(B.t):"";
+function fatal(m){$("m").innerHTML='<p class="lead"><b>開けません</b></p><p class="lead">'+esc(m)+"</p>"}
+function form(subjects){
+ const have=subjects.length?`<div class="have">登録済み: ${subjects.map(x=>esc(x)+"さん").join("、")}<br>別の方（お子さんなど）を登録するときは、下に入力してください。</div>`:"";
+ $("m").innerHTML=`<p class="lead">測定を始める前に、ご自分の情報を登録します。登録すると、ご自分の測定結果を、LINEで見られるようになります。</p>${have}
+ <div class="f"><label for="nm">お名前</label><input id="nm" autocomplete="name" placeholder="例: 山田太郎" maxlength="30"></div>
+ ${affs.length?`<div class="f"><label for="af">所属</label><select id="af"><option value="">（なし）</option>${affs.map(a=>`<option>${esc(a)}</option>`).join("")}</select></div>`:""}
+ <div class="f"><label for="ph">電話番号</label><input id="ph" type="tel" inputmode="tel" autocomplete="tel" placeholder="例: 090-1234-5678" maxlength="20"><small>ハイフンはあってもなくても大丈夫です。</small></div>
+ <label class="agree"><input type="checkbox" id="ag"><span>お名前・所属・電話番号は、測定結果のご連絡と本人確認のためだけに使います。管理者以外には表示されません。この取り扱いに同意します。</span></label>
+ <p class="err" id="er" role="alert"></p><button class="go" id="go">登録する</button>`;
+ $("go").onclick=send;
+}
+function send(){
+ if(busy)return;const er=$("er");er.textContent="";
+ const st={name:$("nm").value.trim(),aff:$("af")?$("af").value:"",phone:$("ph").value.trim(),agree:$("ag").checked,rid:rid};
+ if(!st.name){er.textContent="お名前を入力してください";$("nm").focus();return}
+ if(!st.phone){er.textContent="電話番号を入力してください";$("ph").focus();return}
+ if(!st.agree){er.textContent="同意にチェックを入れてください";return}
+ busy=true;$("go").disabled=true;$("go").textContent="登録しています…";
+ google.script.run.withSuccessHandler(r=>done(r)).withFailureHandler(e=>{busy=false;$("go").disabled=false;$("go").textContent="登録する";er.textContent=(e&&e.message||"登録できませんでした").replace(/^Error: /,"")}).apiRegister(T,st);
+}
+function done(r){
+ const self="form.html?mode=self"+(B.t?"&t="+encodeURIComponent(B.t):"");
+ $("m").innerHTML=`<div class="ok"><h2>登録しました</h2><p class="lead">${esc(r.subject)}さんを登録しました。</p>
+ <a class="btn pri" href="${self}">測定結果を入力する</a><a class="btn" href="me.html${sfx()}">結果を見る</a><button class="ghost" id="more">別の方も登録する</button></div>`;
+ $("more").onclick=()=>{rid=RID();busy=false;T&&start()};
+}
+function start(){google.script.run.withSuccessHandler(r=>{affs=r.affs||[];form(r.subjects||[])}).withFailureHandler(e=>fatal((e&&e.message||"読み込めませんでした").replace(/^Error: /,"")) ).apiRegisterGet(T)}
+if(T)start();
+else if(B.liff&&window.liff){liff.init({liffId:B.liff}).then(()=>{if(!liff.isLoggedIn()){liff.login();return}T="idt:"+liff.getIDToken();start()}).catch(()=>fatal("LINEの認証に失敗しました。LINEで「登録」と送って、開き直してください。"))}
+else fatal("リンクが無効です。LINEで「登録」と送って、開き直してください。");
+</script></body></html>

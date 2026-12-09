@@ -18,15 +18,15 @@ const ITEMS = [
   ["hbd_r", "HBD：右", "cm"], ["hbd_l", "HBD：左", "cm"],
   ["vc", "肺活量", "cc"], ["bobo", "BOBO", "点"],
   ["muscle_r", "筋出力：右もも", "kg"], ["muscle_l", "筋出力：左もも", "kg"],
-  ["kaikyaku", "開脚", "m"], ["migiwari", "右割", "m"], ["hidariwari", "左割", "m"],
-  ["w", "w", "cm"], ["agura", "あぐら", "cm"],
-  ["tachihaba_both", "立幅：両足", ""], ["tachihaba_r", "立幅：右足", ""], ["tachihaba_l", "立幅：左足", ""],
-  ["chouyaku", "跳躍", ""], ["yubitaka", "指高", ""], ["jump", "ジャンプ", ""],
-  ["joso", "助走", ""], ["hannou", "反応力", ""],
-  ["plank", "プランク", ""],
+  ["kaikyaku", "開脚", "cm"], ["migiwari", "右割", "cm"], ["hidariwari", "左割", "cm"],
+  ["w", "w", "cm"], ["agura_r", "あぐら：右", "°"], ["agura_l", "あぐら：左", "°"],
+  ["tachihaba_both", "立幅：両足", "cm"], ["tachihaba_r", "立幅：右足", "cm"], ["tachihaba_l", "立幅：左足", "cm"],
+  ["yubitaka", "指高", "cm"], ["jump", "ジャンプ", "cm"],
+  ["joso", "助走", "cm"], ["hannou", "反応力", "点"],
+  ["plank", "プランク", "秒"], ["burasagari", "ぶら下がり", "秒"],
 ];
 const N = ITEMS.length;
-const REC = "全身測定", SES = "状態", DRAFT = "下書き", LINK = "本人リンク", INV = "招待コード", REQ = "登録申請", DEL = "削除済み";
+const ROS = "名簿", REC = "全身測定", SES = "状態", DRAFT = "下書き", LINK = "本人リンク", INV = "招待コード", REQ = "登録申請", DEL = "削除済み";
 const COL0 = 5; // 項目の先頭列（E列）
 const AFFILS = ["可児工業野球部"];   // 所属の選択肢（増やすときは、ここに足す。空欄＝所属なし）
 const AFF_COL = COL0 + N;           // 所属は、最後の項目の右隣の列
@@ -37,7 +37,48 @@ function setup() {
   PropertiesService.getScriptProperties().setProperty("SPREADSHEET_ID", ss.getId());
   const first = ss.getSheets()[0];
   if (first && /^(シート1|Sheet1)$/.test(first.getName()) && first.getLastRow() === 0) first.setName(REC);
-  sheet_(REC); sheet_(SES); sheet_(DRAFT); sheet_(LINK); sheet_(INV); sheet_(REQ);
+  sheet_(REC); sheet_(ROS); sheet_(SES); sheet_(DRAFT); sheet_(LINK); sheet_(INV); sheet_(REQ);
+}
+
+// 測定項目を変えたとき（2026年12月の変更）に、すでに溜まっている記録を、新しい項目の並びに直す（Apps Scriptで1回だけ実行）
+//  ・あぐら → 消えます（右・左に分けたため、値は引き継げません）／跳躍 → 消えます（項目を削除したため）
+//  ・開脚・右割・左割は、単位がmからcmに変わったので、10未満の値（mで入力されたもの）は100倍します
+//  ・直す前のシートは、「全身測定_移行前」という名前で残します
+function migrateItems() {
+  const OLD = ["height", "grip_r", "grip_l", "pinch_12", "pinch_13", "pinch_123", "pinch_hasami", "ffd", "ktw_r", "ktw_l", "slr_r", "slr_l", "hbd_r", "hbd_l",
+    "vc", "bobo", "muscle_r", "muscle_l", "kaikyaku", "migiwari", "hidariwari", "w", "agura", "tachihaba_both", "tachihaba_r", "tachihaba_l",
+    "chouyaku", "yubitaka", "jump", "joso", "hannou", "plank"];
+  const sh = sheet_(REC), last = sh.getLastRow(), oldW = 4 + OLD.length + 1;
+  const hdr = sh.getRange(1, 1, 1, Math.max(sh.getLastColumn(), 1)).getValues()[0].map(String);
+  if (hdr.some(h => h.indexOf("ぶら下がり") >= 0)) return "すでに新しい項目の並びです。直す必要はありません。";
+  if (hdr.length > oldW && hdr[oldW - 1] !== "所属" ) return "シートの列が、想定と違います（" + hdr.length + "列）。中止しました。";
+  const lock = LockService.getScriptLock(); lock.waitLock(30000);
+  try {
+    const rows = last > 1 ? sh.getRange(2, 1, last - 1, oldW).getValues() : [];
+    // 直す前のシートを、念のため残す
+    const stamp = Utilities.formatDate(new Date(), "Asia/Tokyo", "MMdd_HHmm");
+    if (last >= 1) { const bk = ss_().insertSheet("全身測定_移行前_" + stamp); bk.getRange(1, 1, last, oldW).setValues([hdr.concat(new Array(Math.max(0, oldW - hdr.length)).fill(""))].concat(rows)); }
+    let dropped = 0, converted = 0;
+    const toCm = { kaikyaku: 1, migiwari: 1, hidariwari: 1 };
+    const out = rows.map(r => {
+      const items = ITEMS.map(i => {
+        const k = OLD.indexOf(i[0]); let v = k >= 0 ? r[4 + k] : "";
+        if (toCm[i[0]] && typeof v === "number" && v > 0 && v < 10) { v = Math.round(v * 1000) / 10; converted++; }
+        return v;
+      });
+      ["agura", "chouyaku"].forEach(key => { const v = r[4 + OLD.indexOf(key)]; if (v !== "" && v !== undefined) dropped++; });
+      return r.slice(0, 4).concat(items, [r[4 + OLD.length] || ""]);
+    });
+    const needW = 4 + N + 1;
+    if (sh.getMaxColumns() < needW) sh.insertColumnsAfter(sh.getMaxColumns(), needW - sh.getMaxColumns());
+    if (last > 1) { sh.getRange(2, 1, last - 1, sh.getMaxColumns()).clearContent(); sh.getRange(2, 1, out.length, needW).setValues(out); }
+    const heads = ["ID", "測定日時", "被験者", "状態"].concat(ITEMS.map(i => i[1] + (i[2] ? "(" + i[2] + ")" : ""))).concat(["所属"]);
+    sh.getRange(1, 1, 1, needW).clearContent();
+    sh.getRange(1, 1, 1, needW).setValues([heads]);
+    sh.getRange(1, 1, 1, needW).setFontWeight("bold"); sh.getRange(1, 1, 1, needW).setBackground("#F6C90E");
+    sh.getRange(1, 1, 1, needW).setHorizontalAlignment("center"); sh.getRange(1, 1, 1, needW).setWrap(true);
+    return "記録 " + out.length + "件を、新しい項目の並びに直しました。（開脚・右割・左割のcm換算 " + converted + "件／消えた値（あぐら・跳躍） " + dropped + "件）。直す前のシートは「全身測定_移行前_" + stamp + "」に残してあります。";
+  } finally { lock.releaseLock(); }
 }
 
 // すでに「見出し行がないまま」記録が溜まってしまったシートを直す（Apps Scriptで1回だけ実行）
@@ -70,6 +111,11 @@ function sheet_(name) {
       sh.getRange("B:C").setNumberFormat("@");
       sh.setFrozenRows(1); sh.setFrozenColumns(3);
       sh.setColumnWidth(2, 130); sh.setColumnWidth(3, 110);
+    } else if (name === ROS) {
+      sh.getRange("A:B").setNumberFormat("@"); sh.getRange("E:E").setNumberFormat("@");   // 電話番号の先頭の0が消えないよう、文字として保存
+      sh.getRange(1, 1, 1, 5).setValues([["名前", "所属", "登録日時", "登録元", "電話番号"]]);
+      sh.getRange(1, 1, 1, 5).setFontWeight("bold").setBackground("#F6C90E");
+      sh.setFrozenRows(1); sh.setColumnWidth(1, 140); sh.setColumnWidth(2, 140);
     } else if (name === SES) {
       sh.getRange(1, 1, 1, 5).setValues([["userId", "stage", "subject", "idx", "rid"]]);
     } else if (name === DRAFT) {
@@ -141,7 +187,7 @@ function pagesBase_() {
   }
   return b.replace(/\/*$/, "/");
 }
-const PAGE_FILES_ = { form: "form.html", self: "form.html?mode=self", me: "me.html" };
+const PAGE_FILES_ = { form: "form.html", self: "form.html?mode=self", me: "me.html", register: "register.html" };
 // USE_LIFF=1 のときはLIFF（LINEアプリ内）のURL、それ以外は署名つきリンク
 function pageUrl_(uid, page) {
   const base = pagesBase_(), file = PAGE_FILES_[page], lid = props_().getProperty("LIFF_ID");
@@ -229,6 +275,8 @@ const API_ = {
   apiSelfDraftGet, apiSelfDraftSave, apiSelfSubmit,
   apiAdminAll, apiAdminIssue, apiAdminLinks, apiAdminUnlink, apiAdminApprove, apiAdminReject,
   apiAdminRecordUpdate, apiAdminRecordDelete, apiAdminRename,
+  apiAdminRosterAdd, apiAdminRosterAff, apiAdminRosterRemove, apiAdminRosterPhone,
+  apiRegisterGet, apiRegister,
 };
 function apiDispatch_(body) {
   const fn = String(body.fn || ""), f = Object.prototype.hasOwnProperty.call(API_, fn) ? API_[fn] : null;
@@ -246,7 +294,7 @@ function webhook_(body) {
     (body.events || []).forEach(ev => {
       if (ev.type === "follow" && ev.source && ev.source.userId) linkStaffMenu_(ev.source.userId);
       if (ev.type === "follow" && ev.source && ev.source.userId && !isStaff_(ev.source.userId) && signupOn_() && !linksOf_(ev.source.userId).length) {
-        reply_(ev.replyToken, ["友だち追加ありがとうございます。\nはじめての方は、「入力」と送ると、お名前と測定結果を入力して登録できます。"], null);
+        reply_(ev.replyToken, ["友だち追加ありがとうございます。\nはじめに、お名前・所属・電話番号の登録をお願いします。\n" + pageUrl_(ev.source.userId, "register") + "\n（他の人に共有しないでください）"], null);
       }
       if (ev.type === "message" && ev.message.type === "text") {
         let msgs;
@@ -297,7 +345,9 @@ function draftGet_(key, names) {
 }
 // 名前ごとの、いちばん新しい所属（その人を選んだとき、所属を自動で入れる）
 function affMap_(names) {
-  const m = {}; allRecords_().forEach(r => { if (!names || names.indexOf(r.subject) >= 0) m[r.subject] = r.aff; });
+  const m = {};   // 記録の所属を土台に、名簿にいる人は名簿の所属を優先する
+  allRecords_().forEach(r => { if (!names || names.indexOf(r.subject) >= 0) m[r.subject] = r.aff; });
+  rosterAll_().forEach(r => { if (!names || names.indexOf(r.name) >= 0) m[r.name] = r.aff; });
   return m;
 }
 function lastAff_(subject) { return affMap_([subject])[subject] || ""; }
@@ -321,8 +371,12 @@ function apiSubmit(t, state) {
   if (!c.subject) throw new Error("被験者名を入力してください");
   const lock = LockService.getScriptLock(); lock.waitLock(20000);
   try {
-    addRecord_(c.subject, c.data, Object.keys(c.data).length === N ? "完了" : "一部未入力", c.aff);
-    draftClear_(uid);
+    if (!seenSubmit_(state)) {   // 連打や再送で、同じ送信が2回来ても、1件しか保存しない
+      addRecord_(c.subject, c.data, Object.keys(c.data).length === N ? "完了" : "一部未入力", c.aff);
+      rosterUpsert_(c.subject, c.aff, "スタッフ");
+      markSubmit_(state);
+      draftClear_(uid);
+    }
   } finally { lock.releaseLock(); }
   // まだLINEと紐づいていない被験者には、その場で読み取れる登録用コード（24時間有効）を返す
   // すでに誰かが登録済みでも出す（保護者を追加するため）。linked で画面の文言を変える
@@ -333,7 +387,7 @@ function apiSubmit(t, state) {
 /* ---------- 本人入力（登録済みの本人・保護者が、自分の分だけ入力する） ---------- */
 function selfUid_(t) {
   const uid = verify_(t);
-  if (!linksOf_(uid).length) throw new Error("まだ登録されていません。測定のあとに出るQRコードを読み取って登録してください。");
+  if (!linksOf_(uid).length) throw new Error("まだ登録されていません。登録がすむと、測定結果が見られます。");
   return uid;
 }
 function signupOn_() { return props_().getProperty("SELF_SIGNUP") !== "0"; }
@@ -362,28 +416,81 @@ function apiSelfDraftSave(t, state) {
   const a = selfAccess_(t);
   return draftSave_("self:" + a.uid, clean_(state));
 }
+// 送信ID（画面が作る rid）を、保存できたあと10分覚えておく。同じものが来たら、保存せずに成功を返す。呼ぶ側でロックを取っておく
+function ridKey_(state) {
+  const rid = String((state && state.rid) || "").replace(/[^A-Za-z0-9]/g, "").slice(0, 40);
+  return rid ? "rid_" + rid : "";
+}
+function seenSubmit_(state) { const k = ridKey_(state); return !!k && !!CacheService.getScriptCache().get(k); }
+function markSubmit_(state) { const k = ridKey_(state); if (k) CacheService.getScriptCache().put(k, "1", 600); }
 function apiSelfSubmit(t, state) {
   const a = selfAccess_(t), uid = a.uid, c = clean_(state);
   if (!Object.keys(c.data).length) throw new Error("1つ以上の項目を入力してください。");
-  const isNew = a.subs.indexOf(c.subject) < 0;
-  if (isNew) {
-    if (!signupOn_()) throw new Error("この人の結果は入力できません。");
-    if (!c.subject || c.subject.length > 30 || /[\u0000-\u001f<>&"]/.test(c.subject)) throw new Error("お名前を入力してください（30文字まで）。");
-    if (a.subs.length >= 10) throw new Error("登録できる人数の上限です。");
-  }
-  const cache = CacheService.getScriptCache(), ck = "selfsub_" + uid, n = Number(cache.get(ck) || 0);
-  if (n >= 10) throw new Error("送信が多すぎます。しばらくしてからもう一度送ってください。");
-  cache.put(ck, String(n + 1), 3600);
+  const isNew = false;
+  if (a.subs.indexOf(c.subject) < 0) throw new Error("この人は、まだ登録されていません。先に「登録」をしてください。");
   const lock = LockService.getScriptLock(); lock.waitLock(20000);
   try {
-    if (isNew) {
-      if (nameTaken_(c.subject)) throw new Error("この名前はすでに使われています。登録済みの方のQRコードを読み取るか、担当者に連絡してください。");
-      linkUser_(uid, c.subject, "自己登録");
-    }
+    if (seenSubmit_(state)) return { ok: true, invite: null, created: isNew };   // 連打・再送は、1件だけ
+    const cache = CacheService.getScriptCache(), ck = "selfsub_" + uid, n = Number(cache.get(ck) || 0);
+    if (n >= 10) throw new Error("送信が多すぎます。しばらくしてからもう一度送ってください。");
+    cache.put(ck, String(n + 1), 3600);
+    rosterUpsert_(c.subject, c.aff, "本人");
     addRecord_(c.subject, c.data, (Object.keys(c.data).length === N ? "完了" : "一部未入力") + "（本人入力）", c.aff);
+    markSubmit_(state);
     draftClear_("self:" + uid);
   } finally { lock.releaseLock(); }
   return { ok: true, invite: null, created: isNew };
+}
+
+/* ---------- 本人登録（名前・所属・電話番号） ---------- */
+// 電話番号: 全角・ハイフン・空白を取り除き、0から始まる10〜11桁にそろえる（+81 は 0 に直す）
+function normPhone_(x) {
+  let p = String(x || "").normalize("NFKC").replace(/[\s\-‐−ー()（）]/g, "");
+  if (/^\+81/.test(p)) p = "0" + p.slice(3);
+  return /^0\d{9,10}$/.test(p) ? p : "";
+}
+// 名簿にだけいて、測定記録もLINEの紐づけもない名前は、本人が登録に使える（管理者が先に入れておいた場合）
+function claimable_(name) {
+  const n = normLabel_(name), r = rosterAll_().find(x => normLabel_(x.name) === n);
+  if (!r) return null;
+  if (allRecords_().some(x => normLabel_(x.subject) === n)) return null;
+  if (sheet_(LINK).getDataRange().getValues().slice(1).some(l => normLabel_(String(l[1])) === n)) return null;
+  return r;
+}
+function apiRegisterGet(t) {
+  const uid = verify_(t), subs = linksOf_(uid);
+  return { subjects: subs, affs: AFFILS, signup: signupOn_() };
+}
+function apiRegister(t, st) {
+  const uid = verify_(t);
+  if (!signupOn_()) throw new Error("いまは、ご自分での登録を受け付けていません。担当者にお声がけください。");
+  st = st || {};
+  let name = cleanName_(st.name);
+  if (name.length > 30) throw new Error("お名前は30文字までです。");
+  const aff = AFFILS.indexOf(st.aff) >= 0 ? st.aff : "", phone = normPhone_(st.phone);
+  if (!phone) throw new Error("電話番号を確認してください（例: 090-1234-5678）。");
+  if (st.agree !== true) throw new Error("個人情報の取り扱いに同意してください。");
+  const cache = CacheService.getScriptCache(), ck = "reg_" + uid, n = Number(cache.get(ck) || 0);
+  if (n >= 10) throw new Error("登録が多すぎます。しばらくしてからもう一度お試しください。");
+  const lock = LockService.getScriptLock(); lock.waitLock(20000);
+  try {
+    const subs = linksOf_(uid);
+    if (seenSubmit_(st)) return { ok: true, subject: name, count: subs.length };   // 連打・再送は、1回だけ
+    if (subs.some(x => normLabel_(x) === normLabel_(name))) throw new Error("この方は、すでに登録されています。");
+    if (subs.length >= 10) throw new Error("登録できる人数の上限です。");
+    const claim = claimable_(name);
+    if (!claim && nameTaken_(name)) throw new Error("この名前はすでに使われています。同じお名前の方がいるときは、担当者にご連絡ください。");
+    cache.put(ck, String(n + 1), 3600);
+    if (claim) {   // 管理者が先に名簿へ入れておいた人: 名簿の行に、所属と電話番号を書く
+      name = claim.name;
+      const row = rosterRow_(name), sh = sheet_(ROS);
+      sh.getRange(row, 5).setNumberFormat("@"); sh.getRange(row, 5).setValue(phone);
+      if (aff) sh.getRange(row, 2).setValue(aff);
+    } else rosterAdd_(name, aff, "本人", phone);
+    linkUser_(uid, name, "自己登録");
+    markSubmit_(st);
+    return { ok: true, subject: name, count: linksOf_(uid).length };
+  } finally { lock.releaseLock(); }
 }
 
 /* ---------- 管理画面 ---------- */
@@ -403,7 +510,7 @@ function checkAdmin_(key) {
 }
 function apiAdminAll(key) {
   checkAdmin_(key);
-  return { items: ITEMS, records: allRecords_(), affs: AFFILS };
+  return { items: ITEMS, records: allRecords_(), affs: AFFILS, roster: rosterAll_() };
 }
 function adminLink_(uid) {
   if (isAdmin_(uid))
@@ -433,9 +540,40 @@ function allRecords_() {
     return { id: String(r[0]), at: at, subject: String(r[2]), st: String(r[3]), aff: String(r[COL0 - 1 + N] || ""), data: d };
   });
 }
-function knownSubjects_() {
-  const s = []; allRecords_().forEach(r => { if (s.indexOf(r.subject) < 0) s.push(r.subject); });
+function knownSubjects_() {   // 名簿に登録した人 ＋ 記録のある人
+  const s = []; rosterAll_().forEach(r => { if (s.indexOf(r.name) < 0) s.push(r.name); });
+  allRecords_().forEach(r => { if (s.indexOf(r.subject) < 0) s.push(r.subject); });
   return s.sort();
+}
+
+/* ---------- 名簿（測定の前に、人を登録しておく） ---------- */
+function rosterAll_() {
+  const sh = sheet_(ROS), last = sh.getLastRow(); if (last < 2) return [];
+  return sh.getRange(2, 1, last - 1, 5).getValues().filter(r => String(r[0]) !== "")
+    .map(r => ({ name: String(r[0]), aff: String(r[1] || ""), at: String(r[2] || ""), by: String(r[3] || ""), phone: String(r[4] || "") }));   // phone は管理画面にだけ返す
+}
+// 名簿にまだいなければ追加する（名前は、全角半角・空白の違いを無視して同じ人とみなす）。追加したら true
+function rosterAdd_(name, aff, by, phone) {
+  name = String(name || "").trim(); if (!name) return false;
+  const n = normLabel_(name);
+  if (rosterAll_().some(r => normLabel_(r.name) === n)) return false;
+  const a = AFFILS.indexOf(aff) >= 0 ? aff : "", sh = sheet_(ROS);
+  const row = sh.getLastRow() + 1;
+  sh.getRange(row, 5).setNumberFormat("@");
+  sh.getRange(row, 1, 1, 5).setValues([[name, a, now_(), by || "", phone || ""]]);
+  return true;
+}
+// 名簿の所属を、最新のものにそろえる（いなければ追加）。スタッフが送信時に所属を変えたとき用
+function rosterUpsert_(name, aff, by) {
+  if (rosterAdd_(name, aff, by)) return;
+  const row = rosterRow_(String(name).trim()), a = AFFILS.indexOf(aff) >= 0 ? aff : "";
+  if (row && String(sheet_(ROS).getRange(row, 2).getValue() || "") !== a) sheet_(ROS).getRange(row, 2).setValue(a);
+}
+function rosterRow_(name) {
+  const sh = sheet_(ROS), last = sh.getLastRow(); if (last < 2) return 0;
+  const v = sh.getRange(2, 1, last - 1, 1).getValues();
+  for (let i = 0; i < v.length; i++) if (String(v[i][0]) === name) return i + 2;
+  return 0;
 }
 
 /* ---------- セッション（LINEで1項目ずつ入力） ---------- */
@@ -462,7 +600,8 @@ function summary_(subject, data) {
     it[1] + ": " + (data[it[0]] === undefined ? "未入力" : fmt_(data[it[0]]) + it[2])).join("\n");
 }
 function parseNum_(text) {
-  const t = String(text).normalize("NFKC").trim().replace(/(kg|cm|cc|ml|m|点|°|度)$/i, "").trim();
+  // マイナスは、半角・全角のほか、日本語入力で出る「−」「ー」も受け付ける
+  const t = String(text).normalize("NFKC").trim().replace(/^[−‐‑–—ー]/, "-").replace(/(kg|cm|cc|ml|m|点|°|度|秒)$/i, "").trim();
   return /^-?\d+(\.\d+)?$/.test(t) ? parseFloat(t) : null;
 }
 
@@ -718,16 +857,16 @@ function handleSubject_(uid, text) {
   }
   if (m) {                                             // 名前で申請 → スタッフが管理画面で確認
     const name = m[2].trim();
-    if (!name) return ["お名前も送ってください。\n例: 本人登録 山田太郎"];
+    if (!name) return ["ご自分の登録は、こちらからできます（お名前・所属・電話番号）。\n" + pageUrl_(uid, "register") + "\n（他の人に共有しないでください）"];
     if (subs.indexOf(name) >= 0) return [name + "さんは、登録済みです。"];
     noteRequest_(uid, name, t);
     return ["「" + name.slice(0, 30) + "」さんとして登録を申請しました。\n担当者が確認すると、「結果」や「マイページ」で見られるようになります。"];
   }
   if (!subs.length && ["入力", "新規登録", "自分で入力"].indexOf(t) >= 0 && signupOn_())
-    return ["はじめての方は、こちらでお名前と測定結果を入力すると、登録されます。\n" + pageUrl_(uid, "self") + "\n（他の人に共有しないでください）"];
+    return ["はじめに、お名前・所属・電話番号の登録をお願いします。登録がすむと、測定結果を入力できます。\n" + pageUrl_(uid, "register") + "\n（他の人に共有しないでください）"];
   if (!subs.length) {
     noteRequest_(uid, "", t);
-    return ["まだ登録されていません。\n次のどれかの形で送ってください。\n・入力（はじめての方は、お名前と結果を入力して登録できます）\n・測定のあとに出るQRコードを読み取る\n・本人登録 お名前（担当者が確認して登録します）\n・本人登録 123456（担当者から6桁のコードを受け取っている場合）"];
+    return ["まだ登録されていません。\n次のどれかの形で送ってください。\n・登録（お名前・所属・電話番号を、ご自分で登録できます）\n・測定のあとに出るQRコードを読み取る\n・本人登録 お名前（担当者が確認して登録します）\n・本人登録 123456（担当者から6桁のコードを受け取っている場合）"];
   }
   const multi = subs.length > 1;
   const askWho = cmd => ["誰の結果ですか？ 名前も一緒に送ってください。\n例: " + cmd + " " + subs[0] + "\n\n登録中:\n" + list];
@@ -763,7 +902,7 @@ function handleSubject_(uid, text) {
 // マイページ用データ（本人の分だけ返す。全体の値は、5人以上いるときの集計のみ）
 function apiMy(t, who) {
   const uid = verify_(t), subs = linksOf_(uid);
-  if (!subs.length) throw new Error("まだ登録されていません。測定のあとに出るQRコードを読み取るか、LINEで「本人登録 123456」の形で、担当者から受け取ったコードを送ってください。");
+  if (!subs.length) throw new Error("まだ登録されていません。登録がすむと、測定結果が見られます。");
   const subj = who && subs.indexOf(String(who)) >= 0 ? String(who) : subs[0];
   const all = allRecords_(), mine = all.filter(r => r.subject === subj && Object.keys(r.data).length);
   // 本人・保護者には、他の人の値（みんなの平均など）は一切返さない
@@ -829,9 +968,68 @@ function apiAdminRename(key, from, to, merge) {
       v.forEach(r => { if (String(r[0]) === from) { r[0] = to; n++; } });
       rg.setValues(v);
     };
-    swap(sheet_(REC), 3); swap(sheet_(LINK), 2); swap(sheet_(INV), 2);
+    swap(sheet_(REC), 3); swap(sheet_(LINK), 2); swap(sheet_(INV), 2); swap(sheet_(ROS), 1); rosterDedupe_();
   } finally { lock.releaseLock(); }
   return { ok: true, n: n };
+}
+
+// 名前の統合などで、名簿に同じ人が2行できたら、あとの行を消す
+function rosterDedupe_() {
+  const sh = sheet_(ROS), last = sh.getLastRow(); if (last < 3) return;
+  const v = sh.getRange(2, 1, last - 1, 1).getValues(), seen = {}, del = [];
+  v.forEach((r, i) => { const k = normLabel_(String(r[0])); if (seen[k]) del.push(i + 2); else seen[k] = 1; });
+  del.reverse().forEach(row => sh.deleteRow(row));
+}
+
+/* ---------- 管理画面: 名簿 ---------- */
+// 名前を1行に1人ずつ、まとめて登録する（Excelの列を貼り付けてもよい）
+function apiAdminRosterAdd(key, text, aff) {
+  checkAdmin_(key);
+  const lines = String(text || "").split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+  if (!lines.length) throw new Error("名前を入力してください。");
+  if (lines.length > 200) throw new Error("一度に登録できるのは200人までです。");
+  const added = [], skipped = [], bad = [];
+  const lock = LockService.getScriptLock(); lock.waitLock(20000);
+  try {
+    lines.forEach(x => {
+      let nm; try { nm = cleanName_(x); } catch (e) { bad.push(x); return; }
+      if (nm.length > 30) { bad.push(x); return; }
+      if (rosterAdd_(nm, aff, "管理者")) added.push(nm); else skipped.push(nm);
+    });
+  } finally { lock.releaseLock(); }
+  return { ok: true, added: added, skipped: skipped, bad: bad };
+}
+function apiAdminRosterAff(key, name, aff) {
+  checkAdmin_(key);
+  name = String(name || ""); const a = AFFILS.indexOf(aff) >= 0 ? aff : "";
+  const lock = LockService.getScriptLock(); lock.waitLock(20000);
+  try {
+    let row = rosterRow_(name);
+    if (!row) { rosterAdd_(name, a, "管理者"); row = rosterRow_(name); }   // 記録だけある人も、名簿に入れる
+    if (row) sheet_(ROS).getRange(row, 2).setValue(a);
+  } finally { lock.releaseLock(); }
+  return { ok: true };
+}
+function apiAdminRosterPhone(key, name, phone) {
+  checkAdmin_(key);
+  name = String(name || ""); const raw = String(phone || "").trim(), p = raw === "" ? "" : normPhone_(raw);
+  if (raw !== "" && !p) throw new Error("電話番号を確認してください（例: 090-1234-5678）。");
+  const lock = LockService.getScriptLock(); lock.waitLock(20000);
+  try {
+    let row = rosterRow_(name);
+    if (!row) { rosterAdd_(name, "", "管理者"); row = rosterRow_(name); }
+    if (row) { const c = sheet_(ROS).getRange(row, 5); c.setNumberFormat("@"); c.setValue(p); }
+  } finally { lock.releaseLock(); }
+  return { ok: true };
+}
+// 名簿から消す（記録のある人は消せない。記録の削除は「記録の修正」で）
+function apiAdminRosterRemove(key, name) {
+  checkAdmin_(key);
+  name = String(name || "");
+  if (allRecords_().some(r => r.subject === name && Object.keys(r.data).length)) throw new Error("測定記録のある人は、名簿から消せません。");
+  const lock = LockService.getScriptLock(); lock.waitLock(20000);
+  try { const row = rosterRow_(name); if (row) sheet_(ROS).deleteRow(row); } finally { lock.releaseLock(); }
+  return { ok: true };
 }
 
 /* ---------- 管理画面: 本人リンク ---------- */

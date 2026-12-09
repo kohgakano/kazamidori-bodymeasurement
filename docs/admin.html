@@ -17,8 +17,8 @@ select{font:700 16px/1 inherit;font-family:inherit;padding:9px 10px;border:2px s
 button{font:700 13px/1 inherit;font-family:inherit;height:36px;border:2px solid var(--ink);border-radius:6px;background:#fff;color:var(--ink);padding:0 12px;cursor:pointer}
 button.pri{background:var(--ink);color:#fff}
 .tools{margin-left:auto;display:flex;gap:8px;flex-wrap:wrap}
-nav{display:flex;gap:4px;margin-top:12px}
-nav button{border:0;border-radius:6px 6px 0 0;height:38px;padding:0 18px;font-size:15px;background:transparent}
+nav{display:flex;gap:4px;margin-top:12px;overflow-x:auto}
+nav button{border:0;border-radius:6px 6px 0 0;height:38px;padding:0 18px;font-size:15px;background:transparent;white-space:nowrap;flex:none}
 nav button[aria-selected=true]{background:#fff;border:2px solid var(--ink);border-bottom:0;height:40px;margin-bottom:-2px}
 main{padding:16px 20px 60px}
 .note{color:var(--sub);margin:0 0 10px;line-height:1.6}
@@ -54,16 +54,16 @@ table.plain td,table.plain th{font:400 14px/1.4 "BIZ UDPGothic",sans-serif}table
 <header>
  <div class="row1"><h1>全身測定 管理画面</h1><select id="aff" aria-label="所属" title="所属で絞り込み"></select><select id="sub" aria-label="被験者"></select>
   <div class="tools"><button id="copyP">表をコピー（Excelに貼り付け）</button><button id="csvP" class="pri">この人をCSV</button><button id="csvA">全員をCSV</button></div></div>
- <nav role="tablist"><button role="tab" id="t1" aria-selected="true">個人の結果</button><button role="tab" id="t2" aria-selected="false">全体の統計</button><button role="tab" id="t3" aria-selected="false">本人リンク</button><button role="tab" id="t4" aria-selected="false">記録の修正</button></nav>
+ <nav role="tablist"><button role="tab" id="t1" aria-selected="true">個人の結果</button><button role="tab" id="t2" aria-selected="false">全体の統計</button><button role="tab" id="t3" aria-selected="false">本人リンク</button><button role="tab" id="t4" aria-selected="false">記録の修正</button><button role="tab" id="t5" aria-selected="false">名簿</button></nav>
 </header>
 <main id="main"><p class="msg">読み込み中…</p></main>
 <script>
 const KEY=new URLSearchParams(location.search).get("key")||"";
 const GROUPS=[["身長",["height"]],["握力",["grip_r","grip_l"]],["ピンチ圧",["pinch_12","pinch_13","pinch_123","pinch_hasami"]],
 ["柔軟性",["ffd","ktw_r","ktw_l","slr_r","slr_l","hbd_r","hbd_l"]],["肺活量・BOBO",["vc","bobo"]],["筋出力",["muscle_r","muscle_l"]],
-["開脚",["kaikyaku","migiwari","hidariwari","w","agura"]],["立幅",["tachihaba_both","tachihaba_r","tachihaba_l"]],
-["跳躍",["chouyaku","yubitaka","jump","joso","hannou"]],["プランク",["plank"]]];
-const PAIRS=[["握力","grip_r","grip_l"],["KTW","ktw_r","ktw_l"],["SLR","slr_r","slr_l"],["HBD","hbd_r","hbd_l"],["筋出力","muscle_r","muscle_l"],["割り（右割・左割）","migiwari","hidariwari"],["立幅（片足）","tachihaba_r","tachihaba_l"]];
+["開脚",["kaikyaku","migiwari","hidariwari","w","agura_r","agura_l"]],["立幅",["tachihaba_both","tachihaba_r","tachihaba_l"]],
+["跳躍",["yubitaka","jump","joso","hannou"]],["プランク・ぶら下がり",["plank","burasagari"]]];
+const PAIRS=[["握力","grip_r","grip_l"],["KTW","ktw_r","ktw_l"],["SLR","slr_r","slr_l"],["HBD","hbd_r","hbd_l"],["筋出力","muscle_r","muscle_l"],["割り（右割・左割）","migiwari","hidariwari"],["立幅（片足）","tachihaba_r","tachihaba_l"],["あぐら","agura_r","agura_l"]];
 const $=id=>document.getElementById(id);
 let ITEMS=[],AFFS=[],AFF={},LASTD=null,L={},U={},R=[],subjects=[],LV={},tab=1,selItem=null,statItem=null;
 const fmt=v=>v===undefined||v===null||isNaN(v)?"":String(+(+v).toFixed(2));
@@ -124,8 +124,27 @@ function renderAll(){if(!statItem)statItem=ITEMS[0][0];
  $("isel").onchange=e=>{statItem=e.target.value;renderAll()};
  document.querySelectorAll("tr[data-i]").forEach(tr=>tr.onclick=()=>{statItem=tr.dataset.i;renderAll();window.scrollTo(0,0)});
  document.querySelectorAll(".nm").forEach(n=>n.onclick=()=>{$("sub").value=n.dataset.s;setTab(1)})}
-function render(){tab===1?renderPerson():tab===2?renderAll():tab===3?renderLinks():renderFix()}
-function setTab(n){tab=n;[1,2,3,4].forEach(i=>$("t"+i).setAttribute("aria-selected",n===i));render()}
+function render(){if(tab===5)return renderRoster();if(!subjects.length){$("main").innerHTML=NODATA();return}tab===1?renderPerson():tab===2?renderAll():tab===3?renderLinks():renderFix()}
+function tabSync(){[1,2,3,4,5].forEach(i=>$("t"+i).setAttribute("aria-selected",tab===i))}
+function setTab(n){tab=n;tabSync();render()}
+const NODATA=()=>'<p class="msg">'+($("aff").value?"この所属の測定データはありません。":"まだ測定データがありません。「名簿」で、測定する人を先に登録できます。")+'</p>';
+/* 名簿: 測定の前に、人を登録しておく（フォームでは、ここから選ぶ） */
+function renderRoster(){const ros=(LASTD&&LASTD.roster)||[],rm={},cnt={};ros.forEach(r=>rm[r.name]=r);
+ R.forEach(r=>{if(Object.keys(r.data).length)cnt[r.subject]=(cnt[r.subject]||0)+1});
+ const names=[...new Set(ros.map(r=>r.name).concat(Object.keys(cnt)))].sort((a,b)=>a.localeCompare(b,"ja"));
+ const affOf=n=>rm[n]?rm[n].aff:(AFF[n]||"");
+ const opt=sel=>'<option value="">（なし）</option>'+AFFS.map(a=>`<option${a===sel?" selected":""}>${esc(a)}</option>`).join("");
+ $("main").innerHTML=`<p class="note">測定する人の名簿です。本人がLINEで登録すると（お名前・所属・電話番号）、ここに入ります。管理者が先に入れておくこともできます。入力フォームでは、この一覧から選べます。電話番号は、管理者だけが見られます。</p>
+ <div class="panel"><h2>人を追加</h2><textarea id="rn" rows="6" placeholder="名前を1行に1人ずつ入力&#10;（Excelの名前の列を、そのまま貼り付けられます）" style="width:100%;max-width:420px;font:16px inherit;font-family:inherit;padding:8px;border:2px solid var(--ink);border-radius:6px"></textarea>
+ <p style="margin-top:8px">${AFFS.length?`<label>所属 <select id="ra">${opt("")}</select></label> `:""}<button class="pri" id="radd">登録する</button></p></div>
+ <div class="panel"><h2>登録されている人（${names.length}人）</h2>`+(names.length?`<div class="sheet" style="max-height:none"><table class="plain"><thead><tr><th>名前</th>${AFFS.length?"<th>所属</th>":""}<th>電話番号</th><th>測定回数</th><th>登録元</th><th></th></tr></thead><tbody>`+
+ names.map(n=>`<tr><td style="text-align:left">${esc(n)}</td>${AFFS.length?`<td style="text-align:left"><select data-a="${esc(n)}">${opt(affOf(n))}</select></td>`:""}<td style="text-align:left"><input data-p="${esc(n)}" value="${esc(rm[n]?rm[n].phone:"")}" inputmode="tel" maxlength="20" placeholder="未登録" style="width:140px;font:15px inherit;font-family:inherit;padding:6px;border:1px solid var(--rule);border-radius:4px"></td><td class="n">${cnt[n]||0}</td><td style="text-align:left">${esc(rm[n]?rm[n].by:"")}</td><td style="text-align:left">${cnt[n]?"":`<button data-r="${esc(n)}">名簿から消す</button>`}</td></tr>`).join("")+`</tbody></table></div>`:'<p class="msg" style="padding:8px 0">まだ誰も登録されていません。</p>')+`</div>`;
+ $("radd").onclick=()=>{const v=$("rn").value;if(!v.trim())return flash("名前を入力してください");$("radd").disabled=true;
+  google.script.run.withSuccessHandler(r=>{$("radd").disabled=false;$("rn").value="";flash(r.added.length+"人を登録しました"+(r.skipped.length?"（登録済み "+r.skipped.length+"人）":"")+(r.bad.length?"。使えない名前 "+r.bad.length+"件":""));reload()}).withFailureHandler(e=>{$("radd").disabled=false;fail(e)}).apiAdminRosterAdd(KEY,v,$("ra")?$("ra").value:"")};
+ document.querySelectorAll("input[data-p]").forEach(i=>{const v0=i.value;i.onchange=()=>{if(i.value===v0)return;google.script.run.withSuccessHandler(()=>{flash("電話番号を保存しました");reload()}).withFailureHandler(e=>{i.value=v0;fail(e)}).apiAdminRosterPhone(KEY,i.dataset.p,i.value)}});
+ document.querySelectorAll("select[data-a]").forEach(s=>s.onchange=()=>google.script.run.withSuccessHandler(()=>{flash("所属を変更しました");reload()}).withFailureHandler(fail).apiAdminRosterAff(KEY,s.dataset.a,s.value));
+ document.querySelectorAll("button[data-r]").forEach(b=>b.onclick=()=>{if(b.dataset.arm!=="1"){b.dataset.arm="1";b.textContent="本当に消す";setTimeout(()=>{b.dataset.arm="";b.textContent="名簿から消す"},3000);return}
+  google.script.run.withSuccessHandler(()=>{flash("名簿から消しました");reload()}).withFailureHandler(fail).apiAdminRosterRemove(KEY,b.dataset.r)})}
 /* 本人リンク */
 function renderLinks(){const s=$("sub").value;
  $("main").innerHTML=`<p class="note">被験者本人が、LINEで自分の結果だけを見られるようにします。本人が「本人登録 お名前」と送ると、下の「登録の申請」に届くので、確認して紐づけてください。コードを使う方法もあります（コードは7日間有効・1回のみ）。</p>
@@ -162,7 +181,7 @@ function flash(m){const d=document.createElement("div");d.textContent=m;d.style.
 $("copyP").onclick=()=>{if(!recs($("sub").value).length)return flash("測定データがありません");copy(tableText("\t",false))};
 $("csvP").onclick=()=>{if(!recs($("sub").value).length)return flash("測定データがありません");download("zenshin_"+$("sub").value+".csv",tableText(",",true))};
 $("csvA").onclick=()=>download("zenshin_all.csv",allText());
-$("t1").onclick=()=>setTab(1);$("t2").onclick=()=>setTab(2);$("t3").onclick=()=>setTab(3);$("t4").onclick=()=>setTab(4);$("sub").onchange=()=>{selItem=null;render()};
+$("t1").onclick=()=>setTab(1);$("t2").onclick=()=>setTab(2);$("t3").onclick=()=>setTab(3);$("t4").onclick=()=>setTab(4);$("t5").onclick=()=>setTab(5);$("sub").onchange=()=>{selItem=null;render()};
 /* 記録の修正 */
 let editId=null;
 function renderFix(){const s=$("sub").value,rows=R.filter(r=>r.subject===s).sort((x,y)=>x.at<y.at?1:-1);
@@ -183,7 +202,7 @@ function rename(from,to,merge){google.script.run.withSuccessHandler(()=>{flash("
  .withFailureHandler(e=>{if(e&&/EXISTS/.test(e.message||"")){const b=$("rn");b.textContent="すでにある名前です。統合する";b.onclick=()=>rename(from,to,true);flash("同じ名前の人がいます。統合するときは、もう一度ボタンを押してください")}else fail(e)}).apiAdminRename(KEY,from,to,merge)}
 function openEdit(id){const r=R.find(x=>x.id===id);if(!r)return;editId=id;
  let h=`<div class="panel"><h2>記録の修正</h2><p class="note">空欄にすると、その項目は未入力になります。</p><label>測定日時 <input id="ea" type="datetime-local" value="${esc(r.at.replace(" ","T"))}"></label> <label>名前 <input id="es" value="${esc(r.subject)}" maxlength="50"></label> <label>所属 <select id="ef"><option value="">（なし）</option>${AFFS.map(a=>`<option${a===r.aff?" selected":""}>${esc(a)}</option>`).join("")}</select></label>`;
- GROUPS.forEach(([g,ks])=>{h+=`<h2 style="margin-top:14px">${g}</h2><div style="display:flex;flex-wrap:wrap;gap:10px">`+ks.filter(k=>L[k]).map(k=>`<label style="font-size:12px;color:var(--sub)">${esc(L[k])}${U[k]?"（"+U[k]+"）":""}<br><input data-k="${k}" type="number" step="any" inputmode="decimal" value="${r.data[k]===undefined?"":r.data[k]}" style="width:110px;font:600 18px var(--num);padding:6px;border:2px solid var(--ink);border-radius:6px"></label>`).join("")+"</div>"});
+ GROUPS.forEach(([g,ks])=>{h+=`<h2 style="margin-top:14px">${g}</h2><div style="display:flex;flex-wrap:wrap;gap:10px">`+ks.filter(k=>L[k]).map(k=>`<label style="font-size:12px;color:var(--sub)">${esc(L[k])}${U[k]?"（"+U[k]+"）":""}<br><input data-k="${k}" type="number" step="any" ${k==="ffd"?"":'inputmode="decimal"'} value="${r.data[k]===undefined?"":r.data[k]}" style="width:110px;font:600 18px var(--num);padding:6px;border:2px solid var(--ink);border-radius:6px"></label>`).join("")+"</div>"});
  h+=`<p style="margin-top:16px"><button class="pri" id="sv">保存する</button> <button id="cx">やめる</button></p></div>`;
  $("ed").innerHTML=h;$("ed").scrollIntoView({behavior:"smooth"});
  $("cx").onclick=()=>{editId=null;$("ed").innerHTML=""};
@@ -193,9 +212,9 @@ function openEdit(id){const r=R.find(x=>x.id===id);if(!r)return;editId=id;
 function reload(selectSub){google.script.run.withSuccessHandler(d=>init(d,true,selectSub)).withFailureHandler(fail).apiAdminAll(KEY)}
 function init(d,keep,pick){LASTD=d;const prev=keep?$("sub").value:null;ITEMS=d.items;ITEMS.forEach(([k,l,u])=>{L[k]=l;U[k]=u});R=d.records;AFFS=d.affs||[];
  const fa0=$("aff").value;$("aff").innerHTML='<option value="">所属：全員</option>'+AFFS.map(a=>`<option value="${esc(a)}">${esc(a)}</option>`).join("")+'<option value="__none__">所属なし</option>';$("aff").value=[...$("aff").options].some(o=>o.value===fa0)?fa0:"";$("aff").hidden=!AFFS.length;
- const cnt={};AFF={};R.forEach(r=>{if(Object.keys(r.data).length){cnt[r.subject]=(cnt[r.subject]||0)+1;AFF[r.subject]=r.aff||""}});
+ const cnt={};AFF={};R.forEach(r=>{if(Object.keys(r.data).length){cnt[r.subject]=(cnt[r.subject]||0)+1;AFF[r.subject]=r.aff||""}});(d.roster||[]).forEach(r=>{if(cnt[r.name])AFF[r.name]=r.aff||""});
  const fa=$("aff").value;subjects=Object.keys(cnt).filter(s=>fa===""||(fa==="__none__"?!AFF[s]:AFF[s]===fa)).sort();
- if(!subjects.length){$("sub").innerHTML="";$("main").innerHTML='<p class="msg">'+(fa?"この所属の測定データはありません。":"まだ測定データがありません。")+'</p>';return}
+ if(!subjects.length){$("sub").innerHTML="";if(tab!==5&&!fa&&!R.length&&!(d.roster||[]).length)tab=5;tabSync();render();return}
  $("sub").innerHTML=subjects.map(s=>`<option value="${esc(s)}">${esc(s)}（${cnt[s]}回）</option>`).join("");
  const last=[...R].reverse().find(r=>Object.keys(r.data).length&&subjects.indexOf(r.subject)>=0);if(last)$("sub").value=last.subject;
  if(prev&&subjects.indexOf(prev)>=0)$("sub").value=prev;if(pick&&subjects.indexOf(pick)>=0)$("sub").value=pick;buildLV();render()}

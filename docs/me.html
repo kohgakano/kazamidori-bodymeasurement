@@ -33,13 +33,13 @@ svg text{font-family:"BIZ UDPGothic",sans-serif}
 const Q=new URLSearchParams(location.search),B={t:Q.get("t")||"",liff:(window.CFG&&CFG.LIFF_ID)||""};let T=B.t||"";
 const GROUPS=[["身長",["height"]],["握力",["grip_r","grip_l"]],["ピンチ圧",["pinch_12","pinch_13","pinch_123","pinch_hasami"]],
 ["柔軟性",["ffd","ktw_r","ktw_l","slr_r","slr_l","hbd_r","hbd_l"]],["肺活量・BOBO",["vc","bobo"]],["筋出力",["muscle_r","muscle_l"]],
-["開脚",["kaikyaku","migiwari","hidariwari","w","agura"]],["立幅",["tachihaba_both","tachihaba_r","tachihaba_l"]],
-["跳躍",["chouyaku","yubitaka","jump","joso","hannou"]],["プランク",["plank"]]];
+["開脚",["kaikyaku","migiwari","hidariwari","w","agura_r","agura_l"]],["立幅",["tachihaba_both","tachihaba_r","tachihaba_l"]],
+["跳躍",["yubitaka","jump","joso","hannou"]],["プランク・ぶら下がり",["plank","burasagari"]]];
 const $=id=>document.getElementById(id);
 const fmt=v=>v===undefined||v===null||isNaN(v)?"":String(+(+v).toFixed(2));
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 let D=null,L={},U={},open=null;
-function fatal(m){document.body.innerHTML='<div class="msg"><h1>開けません</h1><p>'+esc(m)+"</p></div>"}
+function fatal(m){document.body.innerHTML='<div class="msg"><h1>開けません</h1><p>'+esc(m)+"</p>"+(/まだ登録/.test(m)?'<p><a href="register.html'+(B.t?"?t="+encodeURIComponent(B.t):"")+'" style="display:inline-block;padding:14px 22px;border:2px solid #15181C;border-radius:6px;background:#15181C;color:#F6C90E;font-weight:700;text-decoration:none">登録する</a></p>':"")+"</div>"}
 function chart(pts,avg){if(!pts.length)return"";const W=520,H=210,l=40,r=44,t=24,b=36;
  const vs=pts.map(p=>p[1]).concat(avg===null?[]:[avg]);let mn=Math.min(...vs),mx=Math.max(...vs);if(mn===mx){mn-=1;mx+=1}const pad=(mx-mn)*.15;mn-=pad;mx+=pad;
  const X=i=>pts.length===1?(l+(W-l-r)/2):l+i*(W-l-r)/(pts.length-1),Y=v=>t+(1-(v-mn)/(mx-mn))*(H-t-b);
