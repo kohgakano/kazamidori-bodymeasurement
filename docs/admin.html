@@ -50,12 +50,34 @@ svg text{font-family:"BIZ UDPGothic",sans-serif}
 .hint{background:var(--mark);padding:10px 12px;border-radius:4px;line-height:1.7;margin:8px 0;max-width:520px}
 table.plain td,table.plain th{font:400 14px/1.4 "BIZ UDPGothic",sans-serif}table.plain td.n{font:600 18px var(--num)}
 @media(max-width:640px){th.item,td.item{min-width:108px}header{padding:10px 12px 0}main{padding:12px}.tools{margin-left:0}}
+
+/* 印刷（1人1枚・A4たて） */
+#pp{display:none}
+.pg{width:186mm;margin:0 auto;color:#15181C;font-family:"BIZ UDPGothic","Hiragino Sans","Yu Gothic",sans-serif;font-size:9.5pt;line-height:1.35}
+.pg .hd{display:grid;grid-template-columns:1fr auto;align-items:end;border-top:5mm solid #F6C90E;padding:4mm 0 3mm;border-bottom:.6mm solid #15181C}
+.pg .kicker{font-size:9pt;color:#5B636B;letter-spacing:.08em}
+.pg .nm{font-size:25pt;font-weight:700;line-height:1.15;margin-top:1mm}.pg .nm small{font-size:12pt;font-weight:400;margin-left:2mm}
+.pg .af{font-size:10pt;color:#5B636B;margin-top:1mm}
+.pg .dt{text-align:right}.pg .dt b{display:block;font:600 22pt/1 "Barlow Condensed","Arial Narrow",sans-serif;letter-spacing:.02em}.pg .dt span{font-size:8.5pt;color:#5B636B}
+.pg .cols{columns:2;column-gap:9mm;margin-top:4mm}
+.pg .g{break-inside:avoid;margin-bottom:4.5mm}
+.pg .g h3{margin:0 0 .6mm;font-size:10pt;padding:0 0 .8mm;border-bottom:.35mm solid #15181C;display:flex;justify-content:space-between;align-items:baseline}
+.pg table{width:100%;border-collapse:collapse}
+.pg td{padding:1.15mm 0;border:0;border-bottom:.2mm solid #C9CED3;vertical-align:baseline;text-align:left;background:none;font-weight:400;min-width:0}
+.pg td.l{width:38%}.pg td.v{text-align:right;font:600 15pt/1 "Barlow Condensed","Arial Narrow",sans-serif;width:22%}
+.pg td.u{width:12%;padding-left:1.2mm;font-size:8.5pt;color:#5B636B}.pg td.d{text-align:right;font-size:9pt;width:30%;white-space:nowrap}
+.pg td.d i{font-style:normal;font-size:7.5pt;color:#5B636B;margin-left:1mm}
+.pg .ft{margin-top:2mm;padding-top:2mm;border-top:.2mm solid #C9CED3;font-size:8pt;color:#5B636B;display:flex;justify-content:space-between;gap:6mm}
+@media print{@page{size:A4 portrait;margin:11mm 12mm}
+ html,body{background:#fff!important}body>*:not(#pp){display:none!important}#pp{display:block}
+ .pg{break-after:page;page-break-after:always;-webkit-print-color-adjust:exact;print-color-adjust:exact}.pg:last-child{break-after:auto;page-break-after:auto}}
 </style></head><body>
 <header>
  <div class="row1"><h1>全身測定 管理画面</h1><select id="aff" aria-label="所属" title="所属で絞り込み"></select><select id="sub" aria-label="被験者"></select>
-  <div class="tools"><button id="copyP">表をコピー（Excelに貼り付け）</button><button id="csvP" class="pri">この人をCSV</button><button id="csvA">全員をCSV</button></div></div>
+  <div class="tools"><button id="copyP">表をコピー（Excelに貼り付け）</button><button id="prP" class="pri">この人を印刷</button><button id="prA">全員を印刷</button><button id="csvP">この人をCSV</button><button id="csvA">全員をCSV</button></div></div>
  <nav role="tablist"><button role="tab" id="t1" aria-selected="true">個人の結果</button><button role="tab" id="t2" aria-selected="false">全体の統計</button><button role="tab" id="t3" aria-selected="false">本人リンク</button><button role="tab" id="t4" aria-selected="false">記録の修正</button><button role="tab" id="t5" aria-selected="false">名簿</button><button role="tab" id="t6" aria-selected="false">InBody</button></nav>
 </header>
+<div id="pp" aria-hidden="true"></div>
 <main id="main"><p class="msg">読み込み中…</p></main>
 <script>
 const KEY=new URLSearchParams(location.search).get("key")||"";
@@ -160,6 +182,22 @@ function drawInbList(){const d=INBD,rows=d.rows;if(!rows.length){$("inl").innerH
  $("inl").innerHTML=`<p><select id="insub">${names.map(n=>`<option${n===(names.indexOf(cur)>=0?cur:names[0])?" selected":""}>${esc(n)}</option>`).join("")}</select> <span class="note">${rows.length}件・${names.length}人</span></p>
  <div class="sheet" style="max-height:none"><table class="plain"><thead><tr><th>項目</th>${mine.map(r=>`<th>${esc(r.at)}</th>`).join("")}</tr></thead><tbody>`+keys.map(([k,l,u])=>`<tr><td style="text-align:left">${esc(l)}${u?"（"+esc(u)+"）":""}</td>${mine.map(r=>`<td class="n">${r.v[k]===undefined?"":esc(fmt(r.v[k]))}</td>`).join("")}</tr>`).join("")+`</tbody></table></div>`;
  $("insub").onchange=drawInbList}
+/* 印刷: 項目ごとに、いちばん新しい値と、その前の値との差（前回比）を載せる */
+function printPage(s){const rows=recs(s);if(!rows.length)return"";
+ const lastAt=rows[rows.length-1].at,jd=t=>{const m=String(t).match(/^(\d{4})-(\d{2})-(\d{2})/);return m?`${m[1]}年${+m[2]}月${+m[3]}日`:t},md=t=>{const m=String(t).match(/^\d{4}-(\d{2})-(\d{2})/);return m?`${+m[1]}/${+m[2]}`:t};
+ let prevAt="";const body=GROUPS.map(([g,ks])=>{const tr=ks.map(k=>{let i=rows.length-1;while(i>=0&&rows[i].data[k]===undefined)i--;if(i<0)return"";
+   let j=i-1;while(j>=0&&rows[j].data[k]===undefined)j--;const v=rows[i].data[k],d=j<0?null:v-rows[j].data[k];if(j>=0&&rows[j].at>prevAt)prevAt=rows[j].at;
+   const dm=d===null?'<span style="color:#9aa1a8">―</span>':(d>0?"▲ ":d<0?"▼ ":"＝ ")+fmt(Math.abs(d))+`<i>${md(rows[j].at)}比</i>`;
+   return`<tr><td class="l">${esc(L[k])}${rows[i].at!==lastAt?`<br><i style="font-style:normal;font-size:7.5pt;color:#5B636B">${md(rows[i].at)}の測定</i>`:""}</td><td class="v">${fmt(v)}</td><td class="u">${esc(U[k]||"")}</td><td class="d">${dm}</td></tr>`}).join("");
+  return tr?`<div class="g"><h3>${esc(g)}</h3><table>${tr}</table></div>`:""}).join("");
+ const af=AFF[s]||"";
+ return`<section class="pg"><div class="hd"><div><div class="kicker">全身測定 結果</div><div class="nm">${esc(s)}<small>さん</small></div>${af?`<div class="af">${esc(af)}</div>`:""}</div><div class="dt"><span>測定日</span><b>${esc(jd(lastAt))}</b></div></div>
+ <div class="cols">${body}</div>
+ <div class="ft"><span>前回比は、前回の測定値との差です（▲ 増加　▼ 減少　＝ 変わらず）。${prevAt?"前回の測定は "+esc(jd(prevAt))+" です。":"前回の測定はまだありません。"}</span><span>${esc(jd(new Date().toISOString().slice(0,10)))} 出力</span></div></section>`}
+function doPrint(list){const h=list.map(printPage).filter(Boolean).join("");if(!h)return flash("印刷できる測定データがありません");$("pp").innerHTML=h;
+ const done=()=>{$("pp").innerHTML="";window.removeEventListener("afterprint",done)};window.addEventListener("afterprint",done);setTimeout(()=>window.print(),60)}
+$("prP").onclick=()=>{const s=$("sub").value;if(!s)return flash("測定データがありません");doPrint([s])};
+$("prA").onclick=()=>{if(!subjects.length)return flash("測定データがありません");doPrint(subjects)};
 /* 名簿: 測定の前に、人を登録しておく（フォームでは、ここから選ぶ） */
 function renderRoster(){const ros=(LASTD&&LASTD.roster)||[],rm={},cnt={};ros.forEach(r=>rm[r.name]=r);
  R.forEach(r=>{if(Object.keys(r.data).length)cnt[r.subject]=(cnt[r.subject]||0)+1});
