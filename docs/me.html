@@ -49,13 +49,17 @@ function chart(pts,avg){if(!pts.length)return"";const W=520,H=210,l=40,r=44,t=24
  s+=`<polyline fill="none" stroke="#15181C" stroke-width="2.2" points="${pts.map((p,i)=>X(i)+","+Y(p[1])).join(" ")}"/>`;
  pts.forEach((p,i)=>{s+=`<circle cx="${X(i)}" cy="${Y(p[1])}" r="5" fill="#F6C90E" stroke="#15181C" stroke-width="2"/><text x="${X(i)}" y="${Y(p[1])-9}" text-anchor="middle" font-size="12" font-weight="700">${fmt(p[1])}</text><text x="${X(i)}" y="${H-14}" text-anchor="middle" font-size="10" fill="#5B636B">${esc(p[0])}</text>`});
  return s+"</svg>"}
-function render(){const recs=D.records,ix=+$("dt").value,cur=recs[ix];let h="";
+function render(){const recs=D.records,ix=+$("dt").value,cur=recs[ix]||{data:{}};let h="";
  GROUPS.forEach(([g,ks])=>{let part="";ks.forEach(k=>{if(cur.data[k]===undefined)return;
   let prev;for(let i=ix-1;i>=0;i--)if(recs[i].data[k]!==undefined){prev=recs[i].data[k];break}
   const d=prev===undefined?null:cur.data[k]-prev;
   part+=`<div class="it" tabindex="0" role="button" data-k="${k}"><span class="lb">${esc(L[k])}</span><span class="val">${fmt(cur.data[k])}<small>${U[k]||""}</small></span>`+
    `<span class="sub">${d===null?"":`<span>前回より <span class="d">${d>0?"▲":d<0?"▼":"＝"}${fmt(Math.abs(d))}</span></span>`}</span></div>${open===k?`<div class="chart">${chart(recs.filter(r=>r.data[k]!==undefined).map(r=>[r.at.slice(5,10),r.data[k]]),null)}</div>`:""}`});
   if(part)h+=`<h2>${g}</h2>`+part});
+ const ib=D.inbody||[];
+ if(ib.length){const c=ib[ib.length-1],p=ib[ib.length-2];h+=`<h2>体組成（InBody）<small style="font-weight:400;margin-left:8px">${esc(c.at.slice(0,10))}</small></h2>`;
+  (D.inbItems||[]).forEach(([k,l,u])=>{if(c.v[k]===undefined)return;const d=p&&p.v[k]!==undefined?c.v[k]-p.v[k]:null,id="b_"+k;
+   h+=`<div class="it" tabindex="0" role="button" data-k="${id}"><span class="lb">${esc(l)}</span><span class="val">${fmt(c.v[k])}<small>${u||""}</small></span><span class="sub">${d===null?"":`<span>前回より <span class="d">${d>0?"▲":d<0?"▼":"＝"}${fmt(Math.abs(d))}</span></span>`}</span></div>${open===id?`<div class="chart">${chart(ib.filter(r=>r.v[k]!==undefined).map(r=>[r.at.slice(5,10),r.v[k]]),null)}</div>`:""}`})}
  h+='<p class="note">項目を押すと、これまでの推移が出ます。</p>';
  h+=D.selfUrl?`<p class="note"><a class="selfgo" target="_top" href="${esc(D.selfUrl)}">自分で結果を入力する</a></p>`:"";
  $("main").innerHTML=h;
@@ -63,6 +67,7 @@ function render(){const recs=D.records,ix=+$("dt").value,cur=recs[ix];let h="";
 function init(d){D=d;open=null;d.items.forEach(([k,l,u])=>{L[k]=l;U[k]=u});$("nm").textContent=d.subject+" さん";
  const multi=(d.subjects||[]).length>1;$("whop").hidden=!multi;
  if(multi){$("who").innerHTML=d.subjects.map(s=>`<option value="${esc(s)}">${esc(s)}</option>`).join("");$("who").value=d.subject;$("who").onchange=()=>{$("main").innerHTML="";load($("who").value)}}
+ if(!d.records.length&&(d.inbody||[]).length){$("pick").hidden=true;render();return}
  if(!d.records.length){$("pick").hidden=true;$("main").innerHTML='<div class="msg"><p>測定結果は、まだありません。</p></div>';return}
  $("dt").innerHTML=d.records.map((r,i)=>`<option value="${i}">${esc(r.at.slice(0,16))}</option>`).join("");$("dt").value=d.records.length-1;$("dt").onchange=render;$("pick").hidden=false;render()}
 function load(who){google.script.run.withSuccessHandler(init).withFailureHandler(e=>fatal((e&&e.message||"読み込みに失敗しました").replace(/^Error: /,""))).apiMy(T,who||"")}
