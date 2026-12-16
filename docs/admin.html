@@ -71,6 +71,7 @@ table.plain td,table.plain th{font:400 14px/1.4 "BIZ UDPGothic",sans-serif}table
 .pg .ib h3{margin:0 0 .6mm;font-size:10pt;padding:0 0 .8mm;border-bottom:.35mm solid #15181C;display:flex;justify-content:space-between;align-items:baseline}
 .pg .ib h3 span{font-size:8.5pt;font-weight:400;color:#5B636B}
 .pg .ibg{display:grid;grid-template-columns:repeat(2,1fr);grid-auto-flow:column;grid-template-rows:repeat(10,auto);column-gap:9mm}
+tr.need td{background:#FFF6CC}
 .pg .ibr{display:grid;grid-template-columns:1fr 17mm 8mm 24mm;gap:0 1.5mm;align-items:baseline;padding:.55mm 0;border-bottom:.2mm solid #C9CED3;font-size:8.5pt}
 .pg .ibr b{font:600 10.5pt/1 "Barlow Condensed","Arial Narrow",sans-serif;text-align:right}.pg .ibr em{font-style:normal;font-size:7.5pt;color:#5B636B}
 .pg .ibr i{font-style:normal;font-size:8.5pt;text-align:right;white-space:nowrap}
@@ -159,29 +160,75 @@ function setTab(n){tab=n;tabSync();render()}
 const NODATA=()=>'<p class="msg">'+($("aff").value?"この所属の測定データはありません。":"まだ測定データがありません。「名簿」で、測定する人を先に登録できます。")+'</p>';
 
 /* InBody: 体組成計のExcelを取り込む（電話番号 → 名前の順で名簿と照合） */
-const INB_COLS=[["name",1],["phone",2],["age",3],["sex",4],["height",5],["at",7],["weight",8],["tbw",9],["protein",10],["minerals",11],["bfm",12],["slm",13],["ffm",14],["smm",15],["bmi",16],["pbf",17],["lbm_ra",18],["lbm_la",19],["lbm_tr",20],["lbm_rl",21],["lbm_ll",22],["score",23],["bmr",24],["whr",25],["vfl",26]];
-let INBD=null,INBP=null,INBX=null;
+let INBD=null,INBP=null,INBX=null,INBH=null;
+/* InBodyのExcel出力は、列の見出しで読む（列の並びや、出力する項目が変わっても読める）。測定日時の列がなければ、取り込むときの日付を指定する */
+const INB_HEAD=[[/^氏名$/,"name"],[/^id$/i,"id"],[/^携帯番号$/,"phone"],[/^電話$/,"tel"],[/^年齢$/,"age"],[/^性別$/,"sex"],[/^身長$/,"height"],[/^測定日時$/,"at"],
+ [/^weight/i,"weight"],[/^tbw/i,"tbw"],[/^protein/i,"protein"],[/^minerals/i,"minerals"],[/^bfm/i,"bfm"],[/^slm/i,"slm"],[/^ffm/i,"ffm"],[/^smm/i,"smm"],[/^bmi/i,"bmi"],[/^pbf/i,"pbf"],
+ [/^lbm of right arm/i,"lbm_ra"],[/^lbm of left arm/i,"lbm_la"],[/^lbm of trunk/i,"lbm_tr"],[/^lbm of right leg/i,"lbm_rl"],[/^lbm of left leg/i,"lbm_ll"],
+ [/^inbody ?score|^score/i,"score"],[/^bmr/i,"bmr"],[/^whr|^waist.?hip/i,"whr"],[/^vfl|^visceral fat level/i,"vfl"]];
+const INB_SKIP=/^(区分|メール|e-?mail|group|name)$/i;
 function parseInbody(txt){const rows=(txt.match(/<Row[ >][\s\S]*?<\/Row>/g)||[]).map(r=>(r.match(/<Cell[^>]*?(?:\/>|>[\s\S]*?<\/Cell>)/g)||[]).map(c=>{const m=c.match(/<Data[^>]*>([\s\S]*?)<\/Data>/);return m?m[1].replace(/&lt;/g,"<").replace(/&gt;/g,">").replace(/&amp;/g,"&").trim():""}));
- if(rows.length<2||!/氏名/.test(rows[0][0]||"")||!/測定日時/.test(rows[0][6]||""))throw new Error("InBodyの出力ファイルではないようです。InBodyの「Excelデータ出力」で作ったファイルを選んでください。");
- return rows.slice(1).filter(r=>r.length>=26&&(r[6]||"").trim()!=="").map(r=>{const o={v:{}};INB_COLS.forEach(([k,i])=>{const x=r[i-1]||"";if(k==="name"||k==="phone"||k==="at"||k==="sex")o[k]=x;else if(["age","height"].includes(k))o[k]=x;else o.v[k]=x});return o})}
+ if(rows.length<2)throw new Error("InBodyの出力ファイルではないようです。InBodyの「Excelデータ出力」で作ったファイルを選んでください。");
+ const heads=rows[0].map(h=>h.replace(/^\d+\.\s*/,"").trim()),map=[],unknown=[];
+ heads.forEach((h,i)=>{const f=INB_HEAD.find(([re])=>re.test(h));if(f)map[i]=f[1];else if(h&&!INB_SKIP.test(h))unknown.push(h)});
+ if(!map.includes("id")&&!map.includes("phone")&&!map.includes("tel"))throw new Error("「ID」か「携帯番号」の列が見つかりません。InBodyの出力設定で、IDを出力するようにしてください。");
+ if(!map.some(k=>k&&!["name","id","phone","tel","age","sex","height","at"].includes(k)))throw new Error("測定値の列が見つかりません。InBodyの出力設定を確認してください。");
+ const out=rows.slice(1).map(r=>{const o={v:{}};map.forEach((k,i)=>{if(!k)return;const x=r[i]||"";if(["name","id","phone","tel","age","sex","height","at"].includes(k))o[k]=x;else o.v[k]=x});return o})
+  .filter(o=>Object.values(o.v).some(x=>x!==""&&x!=="-")&&(map.includes("at")?(o.at||"").trim()!=="":true));
+ return{rows:out,hasAt:map.includes("at"),unknown:unknown}}
+const todayStr=()=>{const d=new Date(Date.now()+9*36e5);return d.toISOString().slice(0,10)};
 function renderInbody(){
  $("main").innerHTML=`<p class="note">InBodyの「Excelデータ出力」で作ったファイル（.xls）を選ぶと、名簿の電話番号と照合して、誰の測定かを決めます。氏名が空のデータも、電話番号で見つかります。見つからない行は、人を選んでください。同じ人・同じ日時のデータは、2回入りません。</p>
  <div class="panel"><h2>ファイルを取り込む</h2><p><input type="file" id="inf" accept=".xls,.xml,.txt"></p><div id="inp"></div></div>
- <div class="panel"><h2>取り込みずみのデータ</h2><div id="inl"><p class="msg">読み込み中…</p></div></div>`;
- $("inf").onchange=e=>{const f=e.target.files[0];if(!f)return;const rd=new FileReader();rd.onload=()=>{let rows;try{rows=parseInbody(String(rd.result))}catch(x){$("inp").innerHTML='<p class="msg">'+esc(x.message)+'</p>';return}
-   if(!rows.length){$("inp").innerHTML='<p class="msg">取り込めるデータがありません。</p>';return}
-   $("inp").innerHTML='<p class="msg">照合中…</p>';INBX=rows;
-   google.script.run.withSuccessHandler(r=>{INBP=r;drawInbPrev()}).withFailureHandler(x=>{$("inp").innerHTML="";fail(x)}).apiAdminInbodyPreview(KEY,rows)};rd.readAsText(f,"utf-8");e.target.value=""};
- loadInbody()}
-function drawInbPrev(){const P=INBP,rows=INBX,opts=sel=>'<option value="">取り込まない</option>'+P.names.map(n=>`<option${n===sel?" selected":""}>${esc(n)}</option>`).join("");
- const last4=p=>{const d=String(p||"").replace(/\D/g,"");return d.length>=4?"…"+d.slice(-4):""};
- $("inp").innerHTML=`<div class="sheet" style="max-height:none"><table class="plain"><thead><tr><th>測定日時</th><th>ファイルの情報</th><th>誰の測定か</th><th>状態</th></tr></thead><tbody>`+rows.map((r,i)=>{const q=P.rows[i];if(!q.ok)return`<tr><td colspan="4" style="text-align:left">${i+2}行目: 日時か数値が読み取れません（取り込めません）</td></tr>`;
-  const st=q.dup?"取り込みずみ":q.subject?"照合できました（"+q.how+"）":q.multi?"同じ電話番号の人が複数います。選んでください":"見つかりません。選んでください";
-  return`<tr><td style="text-align:left">${esc(q.at)}</td><td style="text-align:left">${esc((r.name&&r.name!=="-"?r.name+" ":"")+(r.sex||"")+" "+(r.age?Math.round(+r.age)+"歳 ":"")+last4(r.phone))}</td><td style="text-align:left"><select data-ir="${i}"${q.dup?" disabled":""}>${opts(q.subject)}</select></td><td style="text-align:left">${st}</td></tr>`}).join("")+`</tbody></table></div>
- <p style="margin-top:10px"><button class="pri" id="igo">選んだ行を取り込む</button> <span id="inc"></span></p>`;
- const upd=()=>{let n=0;document.querySelectorAll("select[data-ir]").forEach(s=>{if(s.value&&!s.disabled)n++});$("inc").textContent=n+"件を取り込みます"};document.querySelectorAll("select[data-ir]").forEach(s=>s.onchange=upd);upd();
- $("igo").onclick=()=>{const items=[];document.querySelectorAll("select[data-ir]").forEach(s=>{if(s.value&&!s.disabled)items.push({subject:s.value,row:INBX[+s.dataset.ir]})});if(!items.length)return flash("取り込む行がありません");
-  $("igo").disabled=true;google.script.run.withSuccessHandler(r=>{flash(r.added+"件を取り込みました"+(r.dup?"（取り込みずみ "+r.dup+"件）":"")+(r.bad?"。取り込めない "+r.bad+"件":""));INBX=null;$("inp").innerHTML="";loadInbody()}).withFailureHandler(e=>{$("igo").disabled=false;fail(e)}).apiAdminInbodyImport(KEY,items)}}
+ <div class="panel"><h2>保留中（誰の測定か、まだ決まっていないデータ）</h2><div id="inQ"><p class="msg">読み込み中…</p></div></div>
+ <div class="panel"><h2>取り込みずみのデータ</h2><div id="inl"><p class="msg">読み込み中…</p></div></div>
+ <div class="panel"><h2>覚えた番号（番号 → 人）</h2><div id="inK"><p class="msg">読み込み中…</p></div></div>`;
+ $("inf").onchange=e=>{const f=e.target.files[0];if(!f)return;const rd=new FileReader();rd.onload=()=>{let P;try{P=parseInbody(String(rd.result))}catch(x){$("inp").innerHTML='<p class="msg">'+esc(x.message)+'</p>';return}
+   if(!P.rows.length){$("inp").innerHTML='<p class="msg">取り込めるデータがありません。</p>';return}
+   const m=f.name.match(/(20\d{2})(\d{2})(\d{2})/);INBH={hasAt:P.hasAt,unknown:P.unknown,date:m?m[1]+"-"+m[2]+"-"+m[3]:todayStr()};INBX=P.rows;runInbPrev()};rd.readAsText(f,"utf-8");e.target.value=""};
+ loadInbody();loadInbLinks();loadInbPend()}
+function runInbPrev(){const H=INBH;if(!H.hasAt)INBX.forEach(r=>r.at=H.date+" 00:00");$("inp").innerHTML='<p class="msg">照合中…</p>';
+ google.script.run.withSuccessHandler(r=>{INBP=r;drawInbPrev()}).withFailureHandler(x=>{$("inp").innerHTML="";fail(x)}).apiAdminInbodyPreview(KEY,INBX)}
+function drawInbPrev(){const P=INBP,rows=INBX,esc2=esc;
+ const idTxt=r=>{const f=x=>{const d=String(x||"").trim();if(!d||d==="-")return"";const n=d.replace(/\D/g,"");return /^0\d{9,10}$/.test(n)?"携帯 …"+n.slice(-4):"番号 "+d};return[...new Set([f(r.id),f(r.phone),f(r.tel)].filter(Boolean))].join(" ／ ")};
+ const opts=(q,sel)=>{const cn=(q.cands||[]).map(c=>c.name),rest=P.names.filter(n=>cn.indexOf(n)<0);
+  return'<option value="">選ばない</option>'+(cn.length?'<optgroup label="同じ電話番号の人">'+q.cands.map(c=>`<option value="${esc(c.name)}"${c.name===sel?" selected":""}>${esc(c.name)}${c.hint?"（"+esc(c.hint)+"）":""}</option>`).join("")+'</optgroup><optgroup label="そのほかの人">':"")+rest.map(n=>`<option${n===sel?" selected":""}>${esc(n)}</option>`).join("")+(cn.length?"</optgroup>":"")};
+ const need=rows.filter((r,i)=>P.rows[i].ok&&!P.rows[i].dup&&!P.rows[i].subject).length;
+ $("inp").innerHTML=(INBH.hasAt?"":`<p style="margin:0 0 8px"><label><b>測定日</b>　<input type="date" id="idt" value="${esc(INBH.date)}"></label> <span class="note">このファイルには測定日の列がないので、ここで指定した日付で取り込みます。</span></p>`)+(INBH.unknown.length?`<p class="note" style="margin:0 0 8px">取り込まない列: ${INBH.unknown.map(esc).join("、")}（InBodyの項目として登録されていない列です）</p>`:"")+(need?`<p class="msg" style="margin:0 0 8px;color:#15181C"><b>${need}件</b>は、誰の測定か決まっていません。いま人を選ぶか、選ばずに「保留」として取り込んで、あとで人を決められます。</p>`:"")+
+ `<div class="sheet" style="max-height:none"><table class="plain"><thead><tr><th>測定日時</th><th>ファイルの情報</th><th>誰の測定か</th><th>次から自動</th><th>状態</th></tr></thead><tbody>`+rows.map((r,i)=>{const q=P.rows[i];if(!q.ok)return`<tr><td colspan="5" style="text-align:left">${i+2}行目: 日時か数値が読み取れません（取り込めません）</td></tr>`;
+  const st=q.dup?"取り込みずみ":q.pending?"保留ずみ":q.subject?"照合できました（"+q.how+"）":q.multi?"同じ番号の人が複数います。選んでください":"見つかりません。選んでください";
+  const info=(r.name&&r.name!=="-"?r.name+" ":"")+(r.sex||"")+" "+(r.age&&r.age!=="-"?Math.round(+r.age)+"歳 ":"")+(r.height&&r.height!=="-"?Math.round(+r.height)+"cm ":"")+idTxt(r);
+  return`<tr class="${q.subject||q.dup||q.pending?"":"need"}"><td style="text-align:left">${esc(q.at)}</td><td style="text-align:left">${esc(info)}</td><td style="text-align:left"><select data-ir="${i}"${q.dup||q.pending?" disabled":""}>${opts(q,q.subject)}</select></td><td style="text-align:left">${q.canLearn&&!q.dup?`<label><input type="checkbox" data-lr="${i}" ${q.subject?"":"checked"}> 覚える</label>`:""}</td><td style="text-align:left">${st}</td></tr>`}).join("")+`</tbody></table></div>
+ <p class="note" style="margin-top:8px">「覚える」にチェックすると、この番号を、選んだ人の番号として記録します。次の取り込みから、自動で合います（カルテ番号など、電話番号がない人に便利です）。同じ電話番号を兄弟で使っている場合は、覚えさせず、毎回選びます。</p>
+ <p style="margin-top:10px"><label><input type="checkbox" id="ihold" checked> 人を選ばなかった行は、保留として取り込む</label></p>
+ <p style="margin-top:6px"><button class="pri" id="igo">取り込む</button> <span id="inc"></span></p>`;
+ if($("idt"))$("idt").onchange=()=>{if(/^\d{4}-\d{2}-\d{2}$/.test($("idt").value)){INBH.date=$("idt").value;runInbPrev()}};
+ const upd=()=>{let n=0,h=0;document.querySelectorAll("select[data-ir]").forEach(s=>{if(s.disabled)return;if(s.value)n++;else if($("ihold").checked)h++});$("inc").textContent=n+"件を取り込み"+(h?"、"+h+"件を保留にします":"ます")};document.querySelectorAll("select[data-ir]").forEach(s=>s.onchange=upd);$("ihold").onchange=upd;upd();
+ $("igo").onclick=()=>{const items=[];document.querySelectorAll("select[data-ir]").forEach(s=>{if(s.disabled)return;const i=+s.dataset.ir,c=document.querySelector(`input[data-lr="${i}"]`);if(s.value)items.push({subject:s.value,row:INBX[i],learn:!!(c&&c.checked)});else if($("ihold").checked)items.push({subject:"",pending:true,row:INBX[i]})});if(!items.length)return flash("取り込む行がありません");
+  $("igo").disabled=true;google.script.run.withSuccessHandler(r=>{flash(r.added+"件を取り込みました"+(r.pending?"。保留 "+r.pending+"件":"")+(r.dup?"（取り込みずみ "+r.dup+"件）":"")+(r.learned?"。番号を "+r.learned+"件 覚えました":"")+(r.bad?"。取り込めない "+r.bad+"件":""));INBX=null;$("inp").innerHTML="";loadInbody();loadInbLinks();loadInbPend()}).withFailureHandler(e=>{$("igo").disabled=false;fail(e)}).apiAdminInbodyImport(KEY,items)}}
+let PEND=null;
+function loadInbPend(){google.script.run.withSuccessHandler(d=>{PEND=d;drawInbPend()}).withFailureHandler(()=>{if($("inQ"))$("inQ").innerHTML=""}).apiAdminInbodyPending(KEY)}
+function drawInbPend(){const el=$("inQ");if(!el||!PEND)return;const P=PEND,rows=P.rows;
+ if(!rows.length){el.innerHTML='<p class="msg">保留中のデータはありません。</p>';return}
+ const idTxt=r=>{const f=x=>{const d=String(x||"").trim();if(!d)return"";const n=d.replace(/\D/g,"");return /^0\d{9,10}$/.test(n)?"携帯 …"+n.slice(-4):"番号 "+d};return[f(r.phone),f(r.tel)].filter(Boolean).join(" ／ ")};
+ const opts=q=>{const cn=(q.cands||[]).map(c=>c.name),rest=P.names.filter(n=>cn.indexOf(n)<0),sel=q.subject;
+  return'<option value="">まだ決めない</option>'+(cn.length?'<optgroup label="同じ電話番号の人">'+q.cands.map(c=>`<option value="${esc(c.name)}">${esc(c.name)}${c.hint?"（"+esc(c.hint)+"）":""}</option>`).join("")+'</optgroup><optgroup label="そのほかの人">':"")+rest.map(n=>`<option${n===sel?" selected":""}>${esc(n)}</option>`).join("")+(cn.length?"</optgroup>":"")+'<option value="__del__">このデータを捨てる</option>'};
+ const wt=r=>{const a=[];if(r.v.weight!==undefined)a.push("体重 "+fmt(r.v.weight));if(r.v.pbf!==undefined)a.push("体脂肪率 "+fmt(r.v.pbf));return a.join("　")};
+ const ready=rows.filter(r=>r.subject).length;
+ el.innerHTML=`<p class="msg" style="margin:0 0 8px;color:#15181C"><b>${rows.length}件</b>が保留中です。人を選んで「決めた行を取り込む」を押してください。名簿や電話番号を登録したあとは、「自動で照合し直す」で合うものが取り込まれます。${ready?` 今の名簿で合うもの: ${ready}件`:""}</p>
+ <div class="sheet" style="max-height:none"><table class="plain"><thead><tr><th>測定日時</th><th>ファイルの情報</th><th>測定値</th><th>誰の測定か</th><th>次から自動</th></tr></thead><tbody>`+rows.map((r,i)=>`<tr class="${r.subject?"":"need"}"><td style="text-align:left">${esc(r.at)}</td><td style="text-align:left">${esc(((r.name&&r.name!=="-"?r.name+" ":"")+(r.sex||"")+" "+(r.age!==""?r.age+"歳 ":"")+(r.height!==""?r.height+"cm ":"")+idTxt(r)).trim())}</td><td style="text-align:left">${esc(wt(r))}</td><td style="text-align:left"><select data-pq="${i}">${opts(r)}</select></td><td style="text-align:left">${r.canLearn?`<label><input type="checkbox" data-pl="${i}" ${r.subject?"":"checked"}> 覚える</label>`:""}</td></tr>`).join("")+`</tbody></table></div>
+ <p style="margin-top:10px"><button class="pri" id="pgo">決めた行を取り込む</button> <button id="pre">自動で照合し直す</button> <span id="pnc"></span></p>`;
+ const upd=()=>{let n=0,d=0;el.querySelectorAll("select[data-pq]").forEach(s=>{if(s.value==="__del__")d++;else if(s.value)n++});$("pnc").textContent=(n?n+"件を取り込み":"")+(d?(n?"、":"")+d+"件を捨てます":"")};el.querySelectorAll("select[data-pq]").forEach(s=>s.onchange=upd);upd();
+ $("pre").onclick=()=>{$("pre").disabled=true;google.script.run.withSuccessHandler(r=>{flash(r.matched?r.matched+"件が合って、"+r.added+"件を取り込みました":"自動で合うものはありませんでした");loadInbPend();loadInbody()}).withFailureHandler(e=>{$("pre").disabled=false;fail(e)}).apiAdminInbodyRematch(KEY)};
+ $("pgo").onclick=()=>{const as=[],del=[];el.querySelectorAll("select[data-pq]").forEach(s=>{const r=rows[+s.dataset.pq];if(s.value==="__del__")del.push(r.key);else if(s.value){const c=el.querySelector(`input[data-pl="${s.dataset.pq}"]`);as.push({key:r.key,subject:s.value,learn:!!(c&&c.checked)})}});
+  if(!as.length&&!del.length)return flash("人を選んだ行がありません");
+  if(del.length&&!confirm(del.length+"件のデータを捨てます。元に戻せません。よろしいですか？"))return;
+  $("pgo").disabled=true;const fin=r=>{flash((r?r.added+"件を取り込みました"+(r.learned?"。番号を "+r.learned+"件 覚えました":""):"")+(del.length?(r?"。":"")+del.length+"件を捨てました":""));loadInbPend();loadInbody();loadInbLinks()};
+  const afterAssign=r=>{if(del.length)google.script.run.withSuccessHandler(()=>fin(r)).withFailureHandler(e=>{$("pgo").disabled=false;fail(e)}).apiAdminInbodyDiscard(KEY,del);else fin(r)};
+  if(as.length)google.script.run.withSuccessHandler(afterAssign).withFailureHandler(e=>{$("pgo").disabled=false;fail(e)}).apiAdminInbodyAssign(KEY,as);else afterAssign(null)}}
+function loadInbLinks(){google.script.run.withSuccessHandler(L=>{const el=$("inK");if(!el)return;
+  el.innerHTML=L.length?'<div class="sheet" style="max-height:none"><table class="plain"><thead><tr><th>番号</th><th>被験者</th><th>記録日時</th><th></th></tr></thead><tbody>'+L.map(x=>`<tr><td style="text-align:left">${esc(x.id)}</td><td style="text-align:left">${esc(x.subject)}</td><td style="text-align:left">${esc(x.at)}</td><td><button data-ul="${esc(x.id)}">忘れる</button></td></tr>`).join("")+"</tbody></table></div>":'<p class="msg">まだ覚えた番号はありません。</p>';
+  el.querySelectorAll("button[data-ul]").forEach(b=>b.onclick=()=>{if(!confirm("この番号の記録を消します（取り込みずみのデータは消えません）。"))return;google.script.run.withSuccessHandler(()=>{flash("忘れました");loadInbLinks()}).withFailureHandler(fail).apiAdminInbodyUnlink(KEY,b.dataset.ul)})}).withFailureHandler(()=>{if($("inK"))$("inK").innerHTML=""}).apiAdminInbodyLinks(KEY)}
 function loadInbody(){google.script.run.withSuccessHandler(d=>{if(tab!==6||!$("inl"))return;INBD=d;drawInbList()}).withFailureHandler(e=>{if($("inl"))$("inl").innerHTML='<p class="msg">'+esc((e&&e.message||"読み込めませんでした").replace(/^Error: /,""))+'</p>'}).apiAdminInbody(KEY)}
 function drawInbList(){const d=INBD,rows=d.rows;if(!rows.length){$("inl").innerHTML='<p class="msg">まだ取り込んだデータがありません。</p>';return}
  const names=[...new Set(rows.map(r=>r.subject))].sort((a,b)=>a.localeCompare(b,"ja")),cur=$("insub")?$("insub").value:names[0];

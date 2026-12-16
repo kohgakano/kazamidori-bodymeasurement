@@ -35,7 +35,7 @@ const INB = [
   ["lbm_rl", "筋肉量：右脚", "kg"], ["lbm_ll", "筋肉量：左脚", "kg"],
   ["score", "InBodyスコア", "点"], ["bmr", "基礎代謝量(BMR)", "kcal"], ["whr", "ウエストヒップ比(WHR)", ""], ["vfl", "内臓脂肪レベル(VFL)", ""],
 ];
-const INBS = "InBody";
+const INBS = "InBody", INBL = "InBody照合", INBQ = "InBody保留";
 const ROS = "名簿", REC = "全身測定", SES = "状態", DRAFT = "下書き", LINK = "本人リンク", INV = "招待コード", REQ = "登録申請", DEL = "削除済み";
 const COL0 = 5; // 項目の先頭列（E列）
 const AFFILS = ["可児工業野球部"];   // 所属の選択肢（増やすときは、ここに足す。空欄＝所属なし）
@@ -47,7 +47,7 @@ function setup() {
   PropertiesService.getScriptProperties().setProperty("SPREADSHEET_ID", ss.getId());
   const first = ss.getSheets()[0];
   if (first && /^(シート1|Sheet1)$/.test(first.getName()) && first.getLastRow() === 0) first.setName(REC);
-  sheet_(REC); sheet_(ROS); sheet_(SES); sheet_(DRAFT); sheet_(LINK); sheet_(INV); sheet_(REQ); sheet_(INBS);
+  sheet_(REC); sheet_(ROS); sheet_(SES); sheet_(DRAFT); sheet_(LINK); sheet_(INV); sheet_(REQ); sheet_(INBS); sheet_(INBL); sheet_(INBQ);
 }
 
 // 測定項目を変えたとき（2026年12月の変更）に、すでに溜まっている記録を、新しい項目の並びに直す（Apps Scriptで1回だけ実行）
@@ -121,10 +121,17 @@ function sheet_(name) {
       sh.getRange("B:C").setNumberFormat("@");
       sh.setFrozenRows(1); sh.setFrozenColumns(3);
       sh.setColumnWidth(2, 130); sh.setColumnWidth(3, 110);
+    } else if (name === INBQ) {
+      const heads = ["番号1", "番号2", "氏名", "性別", "年齢", "身長(cm)", "測定日時"].concat(INB.map(i => i[1] + (i[2] ? "(" + i[2] + ")" : "")));
+      sh.getRange(1, 1, 1, heads.length).setValues([heads]).setFontWeight("bold").setBackground("#E7EAEC").setHorizontalAlignment("center").setWrap(true);
+      sh.getRange("A:C").setNumberFormat("@"); sh.getRange("G:G").setNumberFormat("@"); sh.setFrozenRows(1);
+    } else if (name === INBL) {
+      sh.getRange(1, 1, 1, 3).setValues([["番号（携帯・カルテ）", "被験者", "記録日時"]]).setFontWeight("bold").setBackground("#F6C90E");
+      sh.getRange("A:C").setNumberFormat("@"); sh.setFrozenRows(1);
     } else if (name === INBS) {
-      const heads = ["測定日時", "被験者", "年齢", "性別", "身長(cm)"].concat(INB.map(i => i[1] + (i[2] ? "(" + i[2] + ")" : "")));
+      const heads = ["測定日時", "被験者", "ID", "年齢", "性別", "身長(cm)"].concat(INB.map(i => i[1] + (i[2] ? "(" + i[2] + ")" : "")));
       sh.getRange(1, 1, 1, heads.length).setValues([heads]).setFontWeight("bold").setBackground("#F6C90E").setHorizontalAlignment("center").setWrap(true);
-      sh.getRange("A:B").setNumberFormat("@"); sh.setFrozenRows(1); sh.setFrozenColumns(2);
+      sh.getRange("A:C").setNumberFormat("@"); sh.setFrozenRows(1); sh.setFrozenColumns(2);
     } else if (name === ROS) {
       sh.getRange("A:B").setNumberFormat("@"); sh.getRange("E:E").setNumberFormat("@");   // 電話番号の先頭の0が消えないよう、文字として保存
       sh.getRange(1, 1, 1, 5).setValues([["名前", "所属", "登録日時", "登録元", "電話番号"]]);
@@ -291,7 +298,7 @@ const API_ = {
   apiAdminRecordUpdate, apiAdminRecordDelete, apiAdminRename,
   apiAdminRosterAdd, apiAdminRosterAff, apiAdminRosterRemove, apiAdminRosterPhone,
   apiRegisterGet, apiRegister,
-  apiAdminInbodyPreview, apiAdminInbodyImport, apiAdminInbody,
+  apiAdminInbodyPreview, apiAdminInbodyImport, apiAdminInbody, apiAdminInbodyLinks, apiAdminInbodyUnlink, apiAdminInbodyPending, apiAdminInbodyAssign, apiAdminInbodyRematch, apiAdminInbodyDiscard,
 };
 function apiDispatch_(body) {
   const fn = String(body.fn || ""), f = Object.prototype.hasOwnProperty.call(API_, fn) ? API_[fn] : null;
@@ -921,10 +928,18 @@ function apiMy(t, who) {
   const subj = who && subs.indexOf(String(who)) >= 0 ? String(who) : subs[0];
   const all = allRecords_(), mine = all.filter(r => r.subject === subj && Object.keys(r.data).length);
   // 本人・保護者には、他の人の値（みんなの平均など）は一切返さない
-  return { subject: subj, subjects: subs, selfUrl: pageUrl_(uid, "self"), items: ITEMS, records: mine.map(r => ({ at: r.at, data: r.data })), inbItems: INB, inbody: inbodyOf_(subj) };
+  return { subject: subj, subjects: subs, selfUrl: pageUrl_(uid, "self"), items: ITEMS, records: mine.map(r => ({ at: r.at, data: r.data })), inbItems: INB, inbody: (function () { try { return inbodyOf_(subj).map(x => ({ at: x.at, subject: x.subject, age: x.age, sex: x.sex, height: x.height, v: x.v })); } catch (e) { return []; } })() };
 }
 
 
+/** InBody のシート（InBody・InBody保留）を消して、作り直す。取り込みずみのデータは、すべて消える。
+ *  InBody 取り込みの作りを変えたあと、1回だけ実行する（「InBody照合」シートの、覚えた番号は残る）。 */
+function resetInbody() {
+  const ss = SpreadsheetApp.getActive();
+  [INBS, INBQ].forEach(n => { const sh = ss.getSheetByName(n); if (sh) ss.deleteSheet(sh); });
+  sheet_(INBS); sheet_(INBQ);
+  console.log("InBody のシートを作り直しました");
+}
 /* ---------- InBody（体組成計のExcelを取り込む） ---------- */
 function inbNum_(v) {
   if (v === null || v === undefined || v === "") return "";
@@ -932,16 +947,18 @@ function inbNum_(v) {
   return m ? parseFloat(m[0]) : "";
 }
 function inbAt_(x) {   // 「2026.12.11 16:43:29」「2026-12-11 16:43」→「2026-12-11 16:43」
-  const m = String(x || "").normalize("NFKC").match(/^(\d{4})[.\-\/](\d{1,2})[.\-\/](\d{1,2})\s+(\d{1,2}):(\d{2})/);
+  const m = String(x || "").normalize("NFKC").match(/^(\d{4})[.\-\/](\d{1,2})[.\-\/](\d{1,2})(?:\s+(\d{1,2}):(\d{2}))?/);   // 時刻がないときは 00:00
   if (!m) return "";
   const p = n => ("0" + n).slice(-2);
-  return m[1] + "-" + p(m[2]) + "-" + p(m[3]) + " " + p(m[4]) + ":" + m[5];
+  return m[1] + "-" + p(m[2]) + "-" + p(m[3]) + " " + p(m[4] || 0) + ":" + (m[5] || "00");
 }
 function inbRows_() {
-  const sh = sheet_(INBS), last = sh.getLastRow(); if (last < 2) return [];
-  return sh.getRange(2, 1, last - 1, 5 + INB.length).getValues().filter(r => String(r[1]) !== "").map(r => {
-    const v = {}; INB.forEach((it, i) => { if (r[5 + i] !== "") v[it[0]] = Number(r[5 + i]); });
-    return { at: toStr_(r[0]), subject: String(r[1]), age: r[2] === "" ? "" : Number(r[2]), sex: String(r[3] || ""), height: r[4] === "" ? "" : Number(r[4]), v: v };
+  const sh = sheet_(INBS), last = sh.getLastRow(); if (last < 1) return [];
+  if (String(sh.getRange(1, 3).getValue()) !== "ID") throw new Error("InBodyシートが古い形です。Apps Script で resetInbody を1回実行してください。");
+  if (last < 2) return [];
+  return sh.getRange(2, 1, last - 1, 6 + INB.length).getValues().filter(r => String(r[1]) !== "").map(r => {
+    const v = {}; INB.forEach((it, i) => { if (r[6 + i] !== "") v[it[0]] = Number(r[6 + i]); });
+    return { at: toStr_(r[0]), subject: String(r[1]), id: String(r[2] || ""), age: r[3] === "" ? "" : Number(r[3]), sex: String(r[4] || ""), height: r[5] === "" ? "" : Number(r[5]), v: v };
   });
 }
 function inbodyOf_(subject) { return inbRows_().filter(r => r.subject === subject).sort((a, b) => a.at < b.at ? -1 : 1); }
@@ -953,48 +970,191 @@ function inbClean_(r) {   // 画面から来た1行を、保存できる形に�
   const age = inbNum_(r.age), height = inbNum_(r.height), sex = /^[MF]$/i.test(String(r.sex || "")) ? String(r.sex).toUpperCase() : "";
   return { at: at, age: age === "" || age < 0 || age > 120 ? "" : age, sex: sex, height: height === "" || height < 50 || height > 250 ? "" : height, v: v };
 }
-// 取り込む前の確認: 各行が誰の測定か（電話番号 → 名前の順で名簿と照合）、すでに取り込んであるか
+// ファイルの番号（携帯番号・カルテ番号）の比べ方: 全角・空白・ハイフンを無視する
+function inbId_(x) {
+  const t = String(x == null ? "" : x).normalize("NFKC").replace(/[\s\-‐ー−]/g, "").toLowerCase();
+  return /^[\-ー]*$/.test(t) ? "" : t;
+}
+function inbIds_(r) {   // 1行の「番号」: 携帯番号の欄と電話の欄（カルテ番号がどちらに入っていても拾う）
+  const out = []; [r && r.id, r && r.phone, r && r.tel].forEach(x => { const t = inbId_(x); if (t && out.indexOf(t) < 0) out.push(t); });
+  return out;
+}
+// 「この番号は、この人」の記録（カルテ番号を、いちど選べば次から自動で合う）
+function inbLinks_() {
+  const sh = sheet_(INBL), last = sh.getLastRow(), m = {};
+  if (last >= 2) sh.getRange(2, 1, last - 1, 3).getValues().forEach(r => { const k = inbId_(r[0]); if (k && String(r[1])) m[k] = String(r[1]); });
+  return m;
+}
+// 照合に使う材料（名簿・記録ずみの番号・取り込みずみ）をまとめて読む
+function inbCtx_() {
+  const ros = rosterAll_(), all = inbRows_(), have = {}, last = {}, byPhone = {}, byName = {};
+  all.forEach(x => have[normLabel_(x.subject) + "|" + x.at] = 1);
+  all.slice().sort((a, b) => a.at < b.at ? -1 : 1).forEach(x => last[x.subject] = x);
+  ros.forEach(r => { const p = normPhone_(r.phone); if (p) (byPhone[p] = byPhone[p] || []).push(r.name); byName[normLabel_(r.name)] = r.name; });
+  const known = knownSubjects_().concat(ros.map(r => r.name)); known.forEach(n => { if (!byName[normLabel_(n)]) byName[normLabel_(n)] = n; });
+  const shared = {}; Object.keys(byPhone).forEach(p => { if (byPhone[p].length > 1) shared[p] = 1; });
+  return { links: inbLinks_(), have: have, last: last, byPhone: byPhone, byName: byName, shared: shared, names: [...new Set(known)].sort((a, b) => a.localeCompare(b, "ja")) };
+}
+// 1行が誰の測定か（記録ずみの番号 → 電話番号 → 名前の順）。決まらなければ subject は空
+function inbMatch_(cx, r, c) {
+  const ids = inbIds_(r), nm = String(r.name || "").trim();
+  let subject = "", how = "", cands = [];
+  for (let i = 0; i < ids.length && !subject; i++) if (cx.links[ids[i]] && cx.byName[normLabel_(cx.links[ids[i]])]) { subject = cx.byName[normLabel_(cx.links[ids[i]])]; how = "記録ずみの番号"; }
+  for (let i = 0; i < ids.length && !subject; i++) {
+    const p = normPhone_(ids[i]), list = p && cx.byPhone[p] ? cx.byPhone[p] : [];
+    if (list.length === 1) { subject = list[0]; how = "電話番号"; } else if (list.length > 1) cands = list;
+  }
+  if (!subject && cands.length) {   // 同じ電話番号の人が複数（兄弟など）: 名前があればそれで決める
+    const hit = nm && nm !== "-" ? cands.filter(x => normLabel_(x) === normLabel_(nm)) : [];
+    if (hit.length === 1) { subject = hit[0]; how = "電話番号と名前"; }
+  }
+  if (!subject && nm && nm !== "-" && cx.byName[normLabel_(nm)]) { subject = cx.byName[normLabel_(nm)]; how = "名前"; }
+  const hint = n => cx.last[n] ? "前回 " + (cx.last[n].age !== "" ? cx.last[n].age + "歳 " : "") + (cx.last[n].height !== "" ? cx.last[n].height + "cm" : "") : "";
+  return {
+    subject: subject, how: how, cands: cands.map(n => ({ name: n, hint: hint(n) })), multi: !subject && cands.length > 1,
+    // 「次から、この番号はこの人」を勧めるのは、1人だけの番号のとき（兄弟で共有の電話番号は勧めない）
+    canLearn: ids.length > 0 && cands.length < 2 && how !== "記録ずみの番号", ids: ids,
+  };
+}
+// 取り込む前の確認: 各行が誰の測定か、すでに取り込んである（または保留してある）か
 function apiAdminInbodyPreview(key, rows) {
   checkAdmin_(key);
   rows = Array.isArray(rows) ? rows.slice(0, 500) : [];
-  const ros = rosterAll_(), have = {};
-  inbRows_().forEach(x => have[normLabel_(x.subject) + "|" + x.at] = 1);
-  const byPhone = {}, byName = {};
-  ros.forEach(r => { const p = normPhone_(r.phone); if (p) (byPhone[p] = byPhone[p] || []).push(r.name); byName[normLabel_(r.name)] = r.name; });
-  const known = knownSubjects_().concat(ros.map(r => r.name)); known.forEach(n => { if (!byName[normLabel_(n)]) byName[normLabel_(n)] = n; });
+  const cx = inbCtx_(), pend = {}; pendRows_().forEach(x => pend[x.key] = 1);
   return {
-    names: [...new Set(known)].sort((a, b) => a.localeCompare(b, "ja")),
+    names: cx.names,
     rows: rows.map(r => {
       const c = inbClean_(r); if (!c) return { ok: false };
-      const p = normPhone_(r.phone), nm = String(r.name || "").trim();
-      let subject = "", how = "", multi = false;
-      if (p && byPhone[p]) { multi = byPhone[p].length > 1; if (!multi) { subject = byPhone[p][0]; how = "電話番号"; } }
-      if (!subject && nm && nm !== "-" && byName[normLabel_(nm)]) { subject = byName[normLabel_(nm)]; how = "名前"; }
-      return { ok: true, at: c.at, subject: subject, how: how, multi: multi, dup: !!(subject && have[normLabel_(subject) + "|" + c.at]) };
+      const m = inbMatch_(cx, r, c);
+      return Object.assign(m, { ok: true, at: c.at, dup: !!(m.subject && cx.have[normLabel_(m.subject) + "|" + c.at]), pending: !m.subject && !!pend[pendKey_(r, c.at)] });
     }),
   };
 }
-// 取り込み: 行ごとに、管理者が決めた被験者（名簿にいる人）へ保存する。同じ人・同じ日時は、2回入らない
+// 取り込む: 管理者が決めた人（名簿にいる人）へ保存する。同じ人・同じ日時は2回入らない。
+//  subject が空で pending が true の行は、「保留」に入れて、あとで人を決める
+//  learn が true の行は、その行の番号を「この人の番号」として記録する
 function apiAdminInbodyImport(key, items) {
   checkAdmin_(key);
   items = Array.isArray(items) ? items.slice(0, 500) : [];
   const lock = LockService.getScriptLock(); lock.waitLock(30000);
   try {
-    const sh = sheet_(INBS), known = {};
-    rosterAll_().forEach(r => known[normLabel_(r.name)] = r.name); knownSubjects_().forEach(n => { if (!known[normLabel_(n)]) known[normLabel_(n)] = n; });
-    const have = {}; inbRows_().forEach(x => have[normLabel_(x.subject) + "|" + x.at] = 1);
-    const out = [], res = { added: 0, dup: 0, bad: 0 };
+    const res = { added: 0, dup: 0, bad: 0, learned: 0, pending: 0 }, cx = inbCtx_(), pend = {}; pendRows_().forEach(x => pend[x.key] = 1);
+    const toInb = [], toPend = [], learn = {};
     items.forEach(it => {
-      const c = inbClean_(it && it.row), subj = known[normLabel_(it && it.subject)];
-      if (!c || !subj) { res.bad++; return; }
+      const c = inbClean_(it && it.row); if (!c) { res.bad++; return; }
+      const subj = cx.byName[normLabel_(it.subject)];
+      if (!it.subject && it.pending) {
+        const k = pendKey_(it.row, c.at);
+        if (pend[k]) { res.dup++; return; }
+        pend[k] = 1; res.pending++; toPend.push(pendLine_(it.row, c)); return;
+      }
+      if (!subj) { res.bad++; return; }
+      if (it.learn) inbIds_(it.row).forEach(id => { learn[id] = subj; });
       const k = normLabel_(subj) + "|" + c.at;
-      if (have[k]) { res.dup++; return; }
-      have[k] = 1; res.added++;
-      out.push([c.at, subj, c.age, c.sex, c.height].concat(INB.map(i => c.v[i[0]] === undefined ? "" : c.v[i[0]])));
+      if (cx.have[k]) { res.dup++; return; }
+      cx.have[k] = 1; res.added++; toInb.push(inbLine_(subj, c, inbIds_(it.row)[0]));
     });
-    if (out.length) { const r0 = sh.getLastRow() + 1; sh.getRange(r0, 1, out.length, 2).setNumberFormat("@"); sh.getRange(r0, 1, out.length, out[0].length).setValues(out); }
+    inbAppend_(sheet_(INBS), toInb); inbAppend_(sheet_(INBQ), toPend);
+    res.learned = inbLearn_(learn);
     return res;
   } finally { lock.releaseLock(); }
+}
+function inbLine_(subj, c, id) { return [c.at, subj, id && !normPhone_(id) ? id : "", c.age, c.sex, c.height].concat(INB.map(i => c.v[i[0]] === undefined ? "" : c.v[i[0]])); }
+function pendLine_(r, c) { const ids = inbIds_(r); return [ids[0] || "", ids[1] || "", String(r.name || "").trim(), c.sex, c.age, c.height, c.at].concat(INB.map(i => c.v[i[0]] === undefined ? "" : c.v[i[0]])); }
+function pendKey_(r, at) { return inbIds_(r).join(",") + "|" + normLabel_(String(r.name || "")) + "|" + at; }
+function inbAppend_(sh, lines) {
+  if (!lines.length) return;
+  const r0 = sh.getLastRow() + 1; sh.getRange(r0, 1, lines.length, 2).setNumberFormat("@"); sh.getRange(r0, 1, lines.length, lines[0].length).setValues(lines);
+}
+function inbLearn_(learn) {   // 兄弟で共有の電話番号は覚えない
+  const cx = inbCtx_(), ids = Object.keys(learn).filter(id => !(normPhone_(id) && cx.shared[normPhone_(id)]));
+  if (!ids.length) return 0;
+  const ls = sheet_(INBL), lastR = ls.getLastRow(), exist = {}, now = now_();
+  if (lastR >= 2) ls.getRange(2, 1, lastR - 1, 1).getValues().forEach((r, i) => exist[inbId_(r[0])] = i + 2);
+  ids.forEach(id => {
+    if (exist[id]) ls.getRange(exist[id], 2, 1, 2).setValues([[learn[id], now]]);
+    else { const r0 = ls.getLastRow() + 1; ls.getRange(r0, 1, 1, 1).setNumberFormat("@"); ls.getRange(r0, 1, 1, 3).setValues([[id, learn[id], now]]); }
+  });
+  return ids.length;
+}
+// ---- 保留（まだ誰の測定か決まっていないデータ） ----
+function pendRows_() {
+  const sh = sheet_(INBQ), last = sh.getLastRow(); if (last < 2) return [];
+  return sh.getRange(2, 1, last - 1, 7 + INB.length).getValues().map((r, i) => {
+    if (String(r[6]) === "") return null;
+    const v = {}; INB.forEach((it, j) => { if (r[7 + j] !== "") v[it[0]] = Number(r[7 + j]); });
+    const row = { phone: String(r[0]), tel: String(r[1]), name: String(r[2]) };
+    const at = toStr_(r[6]);
+    return { key: pendKey_(row, at), row: i + 2, phone: row.phone, tel: row.tel, name: row.name, sex: String(r[3] || ""), age: r[4] === "" ? "" : Number(r[4]), height: r[5] === "" ? "" : Number(r[5]), at: at, v: v };
+  }).filter(Boolean);
+}
+// 保留の一覧（候補つき）
+function apiAdminInbodyPending(key) {
+  checkAdmin_(key);
+  const cx = inbCtx_();
+  return {
+    names: cx.names, items: INB,
+    rows: pendRows_().map(x => {
+      const m = inbMatch_(cx, x, x), out = { key: x.key, at: x.at, name: x.name, sex: x.sex, age: x.age, height: x.height, phone: x.phone, tel: x.tel, v: x.v };
+      return Object.assign(out, { subject: m.subject, how: m.how, cands: m.cands, multi: m.multi, canLearn: m.canLearn });
+    }),
+  };
+}
+function pendDelete_(keys) {   // 指定の保留を消す（下の行から消して、行番号がずれないようにする）
+  const set = {}; keys.forEach(k => set[k] = 1);
+  pendRows_().filter(x => set[x.key]).sort((a, b) => b.row - a.row).forEach(x => sheet_(INBQ).deleteRow(x.row));
+}
+// 保留から、人を決めて取り込む。items: [{key, subject, learn}]（subject が空なら、そのまま保留）
+function apiAdminInbodyAssign(key, items) {
+  checkAdmin_(key);
+  items = Array.isArray(items) ? items.slice(0, 500) : [];
+  const lock = LockService.getScriptLock(); lock.waitLock(30000);
+  try {
+    const res = { added: 0, dup: 0, bad: 0, learned: 0 }, cx = inbCtx_(), byKey = {}, done = [], toInb = [], learn = {};
+    pendRows_().forEach(x => byKey[x.key] = x);
+    items.forEach(it => {
+      const x = byKey[it && it.key], subj = cx.byName[normLabel_(it && it.subject)];
+      if (!x || !subj) { res.bad++; return; }
+      const c = inbClean_({ at: x.at, age: x.age, sex: x.sex, height: x.height, v: x.v }); if (!c) { res.bad++; return; }
+      if (it.learn) inbIds_(x).forEach(id => { learn[id] = subj; });
+      done.push(x.key);
+      const k = normLabel_(subj) + "|" + c.at;
+      if (cx.have[k]) { res.dup++; return; }
+      cx.have[k] = 1; res.added++; toInb.push(inbLine_(subj, c, inbIds_(x)[0]));
+    });
+    inbAppend_(sheet_(INBS), toInb); pendDelete_(done);
+    res.learned = inbLearn_(learn);
+    return res;
+  } finally { lock.releaseLock(); }
+}
+// 保留を、名簿・覚えた番号でもういちど照合して、決まったものを自動で取り込む
+function apiAdminInbodyRematch(key) {
+  checkAdmin_(key);
+  const cx = inbCtx_(), items = [];
+  pendRows_().forEach(x => { const m = inbMatch_(cx, x, x); if (m.subject) items.push({ key: x.key, subject: m.subject }); });
+  const r = items.length ? apiAdminInbodyAssign(key, items) : { added: 0, dup: 0, bad: 0, learned: 0 };
+  return { matched: items.length, added: r.added, dup: r.dup };
+}
+function apiAdminInbodyDiscard(key, keys) {
+  checkAdmin_(key);
+  const lock = LockService.getScriptLock(); lock.waitLock(20000);
+  try { pendDelete_(Array.isArray(keys) ? keys : []); } finally { lock.releaseLock(); }
+  return true;
+}
+// 記録ずみの「番号→人」の一覧と、記録を消す
+function apiAdminInbodyLinks(key) {
+  checkAdmin_(key);
+  const sh = sheet_(INBL), last = sh.getLastRow();
+  return last < 2 ? [] : sh.getRange(2, 1, last - 1, 3).getValues().filter(r => String(r[0]) !== "").map(r => ({ id: String(r[0]), subject: String(r[1]), at: toStr_(r[2]) }));
+}
+function apiAdminInbodyUnlink(key, id) {
+  checkAdmin_(key);
+  const lock = LockService.getScriptLock(); lock.waitLock(20000);
+  try {
+    const sh = sheet_(INBL), last = sh.getLastRow(), k = inbId_(id);
+    for (let r = last; r >= 2; r--) if (inbId_(sh.getRange(r, 1).getValue()) === k) sh.deleteRow(r);
+  } finally { lock.releaseLock(); }
+  return true;
 }
 function apiAdminInbody(key) {
   checkAdmin_(key);
