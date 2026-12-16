@@ -195,7 +195,7 @@ const inbFileTxt=r=>{const a=[];if(r.name&&r.name!=="-")a.push("<b>"+esc(r.name)
 const inbValTxt=r=>{const a=[];[["weight","体重","kg"],["pbf","体脂肪率","%"],["smm","骨格筋量","kg"]].forEach(([k,l,u])=>{if(r.v&&r.v[k]!==undefined&&r.v[k]!==""&&r.v[k]!=="-")a.push(l+" "+fmt(r.v[k])+u)});return esc(a.join("　"))};
 const inbPrevTxt=p=>p?`<span class="note">前回 ${esc(p.at.slice(5).replace("-","/"))}${p.weight!==""?"　体重 "+fmt(p.weight)+"kg":""}${p.pbf!==""?"　体脂肪率 "+fmt(p.pbf)+"%":""}</span>`:'<span class="note">InBodyは初めて</span>';
 const inbResTxt=q=>{if(q.subject)return`<b style="font-size:1.1em">${esc(q.subject)}</b>${q.aff?` <span class="note">${esc(q.aff)}</span>`:""}<br><span class="note">${esc(q.how)}で一致</span>　${inbPrevTxt(q.prev)}`;
- if(q.cands&&q.cands.length)return'<span style="color:#B3261E"><b>同じ番号の人が複数います</b></span><br>'+q.cands.map(c=>`・<b>${esc(c.name)}</b>${c.aff?" "+esc(c.aff):""}　${inbPrevTxt(c.prev)}`).join("<br>");
+ if(q.cands&&q.cands.length)return'<span style="color:#B3261E"><b>'+(q.conflict?"氏名と番号が食い違っています":"同じ番号の人が複数います")+'</b></span><br>'+q.cands.map((c,i)=>`・<b>${esc(c.name)}</b>${c.aff?" "+esc(c.aff):""}${q.conflict?`<span class="note">（${i===0?"番号の持ち主":"ファイルの氏名"}）</span>`:""}　${inbPrevTxt(c.prev)}`).join("<br>");
  return'<span style="color:#B3261E"><b>見つかりません</b></span>'};
 const inbOpts=(q,names,sel)=>{const cn=(q.cands||[]).map(c=>c.name),rest=names.filter(n=>cn.indexOf(n)<0);
  return'<option value="">選ばない</option>'+(cn.length?'<optgroup label="同じ電話番号の人">'+q.cands.map(c=>`<option value="${esc(c.name)}"${c.name===sel?" selected":""}>${esc(c.name)}${c.hint?"（"+esc(c.hint)+"）":""}</option>`).join("")+'</optgroup><optgroup label="そのほかの人">':"")+rest.map(n=>`<option${n===sel?" selected":""}>${esc(n)}</option>`).join("")+(cn.length?"</optgroup>":"")};
@@ -232,12 +232,20 @@ function drawInbPend(){const el=$("inQ");if(!el||!PEND)return;const P=PEND,rows=
 function loadInbLinks(){google.script.run.withSuccessHandler(L=>{const el=$("inK");if(!el)return;
   el.innerHTML=L.length?'<div class="sheet" style="max-height:none"><table class="plain"><thead><tr><th>番号</th><th>被験者</th><th>記録日時</th><th></th></tr></thead><tbody>'+L.map(x=>`<tr><td style="text-align:left">${esc(x.id)}</td><td style="text-align:left">${esc(x.subject)}</td><td style="text-align:left">${esc(x.at)}</td><td><button data-ul="${esc(x.id)}">忘れる</button></td></tr>`).join("")+"</tbody></table></div>":'<p class="msg">まだ覚えた番号はありません。</p>';
   el.querySelectorAll("button[data-ul]").forEach(b=>b.onclick=()=>{if(!confirm("この番号の記録を消します（取り込みずみのデータは消えません）。"))return;google.script.run.withSuccessHandler(()=>{flash("忘れました");loadInbLinks()}).withFailureHandler(fail).apiAdminInbodyUnlink(KEY,b.dataset.ul)})}).withFailureHandler(()=>{if($("inK"))$("inK").innerHTML=""}).apiAdminInbodyLinks(KEY)}
-function loadInbody(){google.script.run.withSuccessHandler(d=>{if(tab!==6||!$("inl"))return;INBD=d;drawInbList()}).withFailureHandler(e=>{if($("inl"))$("inl").innerHTML='<p class="msg">'+esc((e&&e.message||"読み込めませんでした").replace(/^Error: /,""))+'</p>'}).apiAdminInbody(KEY)}
+let INBN=null;
+function loadInbody(){INBN=null;google.script.run.withSuccessHandler(d=>{if(tab!==6||!$("inl"))return;INBD=d;if(INBN)drawInbList();else google.script.run.withSuccessHandler(r=>{INBN=r.names;drawInbList()}).withFailureHandler(()=>{INBN=[];drawInbList()}).apiAdminInbodyPreview(KEY,[])}).withFailureHandler(e=>{if($("inl"))$("inl").innerHTML='<p class="msg">'+esc((e&&e.message||"読み込めませんでした").replace(/^Error: /,""))+'</p>'}).apiAdminInbody(KEY)}
 function drawInbList(){const d=INBD,rows=d.rows;if(!rows.length){$("inl").innerHTML='<p class="msg">まだ取り込んだデータがありません。</p>';return}
  const names=[...new Set(rows.map(r=>r.subject))].sort((a,b)=>a.localeCompare(b,"ja")),cur=$("insub")?$("insub").value:names[0];
  const mine=rows.filter(r=>r.subject===(names.indexOf(cur)>=0?cur:names[0])).sort((a,b)=>a.at<b.at?-1:1),keys=d.items.filter(([k])=>mine.some(r=>r.v[k]!==undefined));
  $("inl").innerHTML=`<p><select id="insub">${names.map(n=>`<option${n===(names.indexOf(cur)>=0?cur:names[0])?" selected":""}>${esc(n)}</option>`).join("")}</select> <span class="note">${rows.length}件・${names.length}人</span></p>
  <div class="sheet" style="max-height:none"><table class="plain"><thead><tr><th>項目</th>${mine.map(r=>`<th>${esc(r.at)}</th>`).join("")}</tr></thead><tbody>`+keys.map(([k,l,u])=>`<tr><td style="text-align:left">${esc(l)}${u?"（"+esc(u)+"）":""}</td>${mine.map(r=>`<td class="n">${r.v[k]===undefined?"":esc(fmt(r.v[k]))}</td>`).join("")}</tr>`).join("")+`</tbody></table></div>`;
+ $("inl").insertAdjacentHTML("beforeend",`<h3 style="margin:14px 0 6px;font-size:14px">この人の測定データを直す（人違いのとき）</h3>`+mine.map(r=>`<div class="mvrow" style="display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;padding:6px 0;border-bottom:1px solid var(--faint)"><b style="min-width:10em">${esc(r.at.slice(0,10))}${r.at.slice(11)!=="00:00"?" "+esc(r.at.slice(11)):""}</b><select data-mv="${esc(r.at)}"><option value="">別の人に付け替える…</option>${(INBN||[]).filter(n=>n!==r.subject).map(n=>`<option>${esc(n)}</option>`).join("")}</select><button data-mvgo="${esc(r.at)}">付け替える</button><button data-mvdel="${esc(r.at)}">このデータを消す</button></div>`).join(""));
+ const sbj=mine.length?mine[0].subject:"";
+ $("inl").querySelectorAll("button[data-mvgo]").forEach(b=>b.onclick=()=>{const at=b.dataset.mvgo,to=$("inl").querySelector(`select[data-mv="${at}"]`).value;if(!to)return flash("付け替える人を選んでください");
+  if(!confirm(sbj+" さんの "+at.slice(0,10)+" のデータを、"+to+" さんに付け替えます。よろしいですか？"))return;
+  google.script.run.withSuccessHandler(()=>{flash("付け替えました");loadInbody()}).withFailureHandler(fail).apiAdminInbodyMove(KEY,sbj,at,to)});
+ $("inl").querySelectorAll("button[data-mvdel]").forEach(b=>b.onclick=()=>{const at=b.dataset.mvdel;if(!confirm(sbj+" さんの "+at.slice(0,10)+" のデータを消します。元に戻せません。よろしいですか？"))return;
+  google.script.run.withSuccessHandler(()=>{flash("消しました");loadInbody()}).withFailureHandler(fail).apiAdminInbodyDelete(KEY,sbj,at)});
  $("insub").onchange=drawInbList}
 /* 印刷: 項目ごとに、いちばん新しい値と、その前の値との差（前回比）を載せる */
 function printPage(s){const rows=recs(s);if(!rows.length)return"";

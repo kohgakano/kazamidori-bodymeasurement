@@ -298,7 +298,7 @@ const API_ = {
   apiAdminRecordUpdate, apiAdminRecordDelete, apiAdminRename,
   apiAdminRosterAdd, apiAdminRosterAff, apiAdminRosterRemove, apiAdminRosterPhone,
   apiRegisterGet, apiRegister,
-  apiAdminInbodyPreview, apiAdminInbodyImport, apiAdminInbody, apiAdminInbodyLinks, apiAdminInbodyUnlink, apiAdminInbodyPending, apiAdminInbodyAssign, apiAdminInbodyRematch, apiAdminInbodyDiscard,
+  apiAdminInbodyPreview, apiAdminInbodyImport, apiAdminInbody, apiAdminInbodyLinks, apiAdminInbodyUnlink, apiAdminInbodyMove, apiAdminInbodyDelete, apiAdminInbodyPending, apiAdminInbodyAssign, apiAdminInbodyRematch, apiAdminInbodyDiscard,
 };
 function apiDispatch_(body) {
   const fn = String(body.fn || ""), f = Object.prototype.hasOwnProperty.call(API_, fn) ? API_[fn] : null;
@@ -1010,13 +1010,17 @@ function inbMatch_(cx, r, c) {
     if (hit.length === 1) { subject = hit[0]; how = "電話番号と名前"; }
   }
   if (!subject && nm && nm !== "-" && cx.byName[normLabel_(nm)]) { subject = cx.byName[normLabel_(nm)]; how = "名前"; }
+  // ファイルの氏名が、番号の持ち主と違う人のとき（番号の登録まちがいなど）は、自動で決めず、2人の候補から選んでもらう
+  let conflict = false;
+  const nameHit = nm && nm !== "-" ? cx.byName[normLabel_(nm)] : "";
+  if (subject && how !== "名前" && how !== "電話番号と名前" && nameHit && nameHit !== subject) { conflict = true; cands = [subject, nameHit]; subject = ""; how = ""; }
   const hint = n => cx.last[n] ? "前回 " + (cx.last[n].age !== "" ? cx.last[n].age + "歳 " : "") + (cx.last[n].height !== "" ? cx.last[n].height + "cm" : "") : "";
   const prev = n => { const x = cx.last[n]; return x ? { at: x.at.slice(0, 10), weight: x.v.weight === undefined ? "" : x.v.weight, pbf: x.v.pbf === undefined ? "" : x.v.pbf } : null; };
   return {
     aff: subject ? (cx.aff[subject] || "") : "", prev: subject ? prev(subject) : null,
-    subject: subject, how: how, cands: cands.map(n => ({ name: n, hint: hint(n), aff: cx.aff[n] || "", prev: prev(n) })), multi: !subject && cands.length > 1,
+    subject: subject, how: how, cands: cands.map(n => ({ name: n, hint: hint(n), aff: cx.aff[n] || "", prev: prev(n) })), multi: !subject && cands.length > 1 && !conflict,
     // 「次から、この番号はこの人」を勧めるのは、1人だけの番号のとき（兄弟で共有の電話番号は勧めない）
-    canLearn: ids.length > 0 && cands.length < 2 && how !== "記録ずみの番号", ids: ids,
+    canLearn: ids.length > 0 && cands.length < 2 && how !== "記録ずみの番号" && !conflict, ids: ids, conflict: conflict,
   };
 }
 // 取り込む前の確認: 各行が誰の測定か、すでに取り込んである（または保留してある）か
@@ -1099,7 +1103,7 @@ function apiAdminInbodyPending(key) {
     names: cx.names, items: INB,
     rows: pendRows_().map(x => {
       const m = inbMatch_(cx, x, x), out = { key: x.key, at: x.at, name: x.name, sex: x.sex, age: x.age, height: x.height, phone: x.phone, tel: x.tel, v: x.v };
-      return Object.assign(out, { subject: m.subject, how: m.how, cands: m.cands, multi: m.multi, canLearn: m.canLearn, aff: m.aff, prev: m.prev });
+      return Object.assign(out, { subject: m.subject, how: m.how, cands: m.cands, multi: m.multi, canLearn: m.canLearn, aff: m.aff, prev: m.prev, conflict: m.conflict });
     }),
   };
 }
@@ -1156,6 +1160,37 @@ function apiAdminInbodyUnlink(key, id) {
   try {
     const sh = sheet_(INBL), last = sh.getLastRow(), k = inbId_(id);
     for (let r = last; r >= 2; r--) if (inbId_(sh.getRange(r, 1).getValue()) === k) sh.deleteRow(r);
+  } finally { lock.releaseLock(); }
+  return true;
+}
+// 取り込みずみの1件を、別の人に付け替える／削除する（人違いで入れたとき）
+function inbFindRow_(sh, subject, at) {
+  const last = sh.getLastRow(); if (last < 2) return 0;
+  const vals = sh.getRange(2, 1, last - 1, 2).getValues();
+  for (let i = 0; i < vals.length; i++) if (toStr_(vals[i][0]) === at && normLabel_(String(vals[i][1])) === normLabel_(subject)) return i + 2;
+  return 0;
+}
+function apiAdminInbodyMove(key, subject, at, newSubject) {
+  checkAdmin_(key);
+  const lock = LockService.getScriptLock(); lock.waitLock(20000);
+  try {
+    const cx = inbCtx_(), to = cx.byName[normLabel_(newSubject)];
+    if (!to) throw new Error("その名前の人が、名簿にいません");
+    const sh = sheet_(INBS), r = inbFindRow_(sh, subject, at);
+    if (!r) throw new Error("その測定データが見つかりません（すでに変更されたかもしれません）");
+    if (normLabel_(to) === normLabel_(subject)) return true;
+    if (cx.have[normLabel_(to) + "|" + at]) throw new Error(to + " さんには、同じ日時のデータがすでにあります");
+    sh.getRange(r, 2).setNumberFormat("@").setValue(to);
+  } finally { lock.releaseLock(); }
+  return true;
+}
+function apiAdminInbodyDelete(key, subject, at) {
+  checkAdmin_(key);
+  const lock = LockService.getScriptLock(); lock.waitLock(20000);
+  try {
+    const sh = sheet_(INBS), r = inbFindRow_(sh, subject, at);
+    if (!r) throw new Error("その測定データが見つかりません（すでに変更されたかもしれません）");
+    sh.deleteRow(r);
   } finally { lock.releaseLock(); }
   return true;
 }
