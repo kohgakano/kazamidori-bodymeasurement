@@ -990,10 +990,11 @@ function inbCtx_() {
   const ros = rosterAll_(), all = inbRows_(), have = {}, last = {}, byPhone = {}, byName = {};
   all.forEach(x => have[normLabel_(x.subject) + "|" + x.at] = 1);
   all.slice().sort((a, b) => a.at < b.at ? -1 : 1).forEach(x => last[x.subject] = x);
-  ros.forEach(r => { const p = normPhone_(r.phone); if (p) (byPhone[p] = byPhone[p] || []).push(r.name); byName[normLabel_(r.name)] = r.name; });
+  const aff = {};
+  ros.forEach(r => { const p = normPhone_(r.phone); if (p) (byPhone[p] = byPhone[p] || []).push(r.name); byName[normLabel_(r.name)] = r.name; aff[r.name] = r.aff || ""; });
   const known = knownSubjects_().concat(ros.map(r => r.name)); known.forEach(n => { if (!byName[normLabel_(n)]) byName[normLabel_(n)] = n; });
   const shared = {}; Object.keys(byPhone).forEach(p => { if (byPhone[p].length > 1) shared[p] = 1; });
-  return { links: inbLinks_(), have: have, last: last, byPhone: byPhone, byName: byName, shared: shared, names: [...new Set(known)].sort((a, b) => a.localeCompare(b, "ja")) };
+  return { aff: aff, links: inbLinks_(), have: have, last: last, byPhone: byPhone, byName: byName, shared: shared, names: [...new Set(known)].sort((a, b) => a.localeCompare(b, "ja")) };
 }
 // 1行が誰の測定か（記録ずみの番号 → 電話番号 → 名前の順）。決まらなければ subject は空
 function inbMatch_(cx, r, c) {
@@ -1010,8 +1011,10 @@ function inbMatch_(cx, r, c) {
   }
   if (!subject && nm && nm !== "-" && cx.byName[normLabel_(nm)]) { subject = cx.byName[normLabel_(nm)]; how = "名前"; }
   const hint = n => cx.last[n] ? "前回 " + (cx.last[n].age !== "" ? cx.last[n].age + "歳 " : "") + (cx.last[n].height !== "" ? cx.last[n].height + "cm" : "") : "";
+  const prev = n => { const x = cx.last[n]; return x ? { at: x.at.slice(0, 10), weight: x.v.weight === undefined ? "" : x.v.weight, pbf: x.v.pbf === undefined ? "" : x.v.pbf } : null; };
   return {
-    subject: subject, how: how, cands: cands.map(n => ({ name: n, hint: hint(n) })), multi: !subject && cands.length > 1,
+    aff: subject ? (cx.aff[subject] || "") : "", prev: subject ? prev(subject) : null,
+    subject: subject, how: how, cands: cands.map(n => ({ name: n, hint: hint(n), aff: cx.aff[n] || "", prev: prev(n) })), multi: !subject && cands.length > 1,
     // 「次から、この番号はこの人」を勧めるのは、1人だけの番号のとき（兄弟で共有の電話番号は勧めない）
     canLearn: ids.length > 0 && cands.length < 2 && how !== "記録ずみの番号", ids: ids,
   };
@@ -1096,7 +1099,7 @@ function apiAdminInbodyPending(key) {
     names: cx.names, items: INB,
     rows: pendRows_().map(x => {
       const m = inbMatch_(cx, x, x), out = { key: x.key, at: x.at, name: x.name, sex: x.sex, age: x.age, height: x.height, phone: x.phone, tel: x.tel, v: x.v };
-      return Object.assign(out, { subject: m.subject, how: m.how, cands: m.cands, multi: m.multi, canLearn: m.canLearn });
+      return Object.assign(out, { subject: m.subject, how: m.how, cands: m.cands, multi: m.multi, canLearn: m.canLearn, aff: m.aff, prev: m.prev });
     }),
   };
 }
